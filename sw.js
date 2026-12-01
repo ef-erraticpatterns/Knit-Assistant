@@ -1,5 +1,5 @@
-const CACHE = 'knit-assistant-v5';
-const ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/feedback.js', '/widget.js', '/manifest.json'];
+const CACHE = 'knit-assistant-v6';
+const ASSETS = ['./', 'index.html', 'styles.css', 'js/app.js', 'js/store.js', 'js/ai.js', 'js/glossary.js', 'widget.js', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).catch(() => {}));
@@ -14,16 +14,13 @@ self.addEventListener('activate', e => {
   );
 });
 
-// Network-first for our own app code: always try to load the freshest version
-// when the server is reachable, falling back to the cache only when offline.
-// This stops the home-screen app from getting stuck on a stale version.
+// Network first, so the home-screen app always gets the newest version when online.
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;   // third-party (CDN, OpenRouter) → straight to network
-  if (url.pathname.startsWith('/api/')) return;       // live data/state → never cached
-
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.includes('/api/')) return;
   e.respondWith(
     fetch(req)
       .then(res => {
@@ -31,6 +28,6 @@ self.addEventListener('fetch', e => {
         caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
         return res;
       })
-      .catch(() => caches.match(req).then(c => c || caches.match('/index.html')))
+      .catch(() => caches.match(req).then(c => c || caches.match('index.html')))
   );
 });

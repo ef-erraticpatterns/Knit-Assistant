@@ -1,0 +1,289 @@
+// All AI calls go through OpenRouter with the knitter's own key.
+export const MODELS = [
+  ['google/gemini-2.5-flash', 'Gemini 2.5 Flash (recommended)'],
+  ['google/gemini-2.5-flash-lite', 'Gemini 2.5 Flash Lite (faster)'],
+  ['anthropic/claude-haiku-4-5', 'Claude Haiku 4.5'],
+  ['mistralai/mistral-7b-instruct:free', 'Mistral 7B (free, text only)'],
+  ['meta-llama/llama-3.1-8b-instruct:free', 'Llama 3.1 8B (free, text only)'],
+];
+export const getKey = () => localStorage.getItem('orApiKey') || '';
+export const setKey = k => (k ? localStorage.setItem('orApiKey', k) : localStorage.removeItem('orApiKey'));
+export const getModel = () => localStorage.getItem('orModel') || MODELS[0][0];
+export const setModel = m => localStorage.setItem('orModel', m);
+
+export async function request(messages, { maxTokens, timeout = 90000, temperature } = {}) {
+  const key = getKey();
+  if (!key) throw new Error('Add your OpenRouter key in Settings first.');
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeout);
+  try {
+    const body = { model: getModel(), messages };
+    if (maxTokens) body.max_tokens = maxTokens;
+    if (temperature != null) body.temperature = temperature;
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', signal: ctrl.signal,
+      headers: {
+        Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://ef-erraticpatterns.github.io/Knit-Assistant', 'X-Title': 'Knit Assistant',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      if (res.status === 401) throw new Error('OpenRouter rejected your key. Check it in Settings.');
+      if (res.status === 402) throw new Error('Your OpenRouter credit has run out. Top up at openrouter.ai.');
+      if (res.status === 429) throw new Error('Too many requests right now. Wait a minute and try again.');
+      throw new Error(err.error?.message || `OpenRouter error ${res.status}`);
+    }
+    const d = await res.json();
+    const text = d.choices?.[0]?.message?.content;
+    if (!text) throw new Error('The AI sent back an empty answer. Try again.');
+    return text;
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('The AI took too long to answer. Check your connection and try again.');
+    throw e;
+  } finally { clearTimeout(t); }
+}
+
+const ask = (user, system, maxTokens) =>
+  request([{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens, temperature: 0.1 });
+
+export function parseJson(raw) {
+  if (!raw) return null;
+  try { return JSON.parse(raw.trim()); } catch {}
+  const stripped = raw.replace(/^```(?:json)?\s*/m, '').replace(/\s*```$/m, '').trim();
+  try { return JSON.parse(stripped); } catch {}
+  const s = raw.indexOf('{'), e = raw.lastIndexOf('}');
+  if (s !== -1 && e > s) try { return JSON.parse(raw.slice(s, e + 1)); } catch {}
+  return null;
+}
+
+// ── Reading the pattern ─────────────────────────────────────────────────────
+export async function pdfText(blob) {
+  if (typeof pdfjsLib === 'undefined') return '';
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+  let text = '';
+  for (let i = 1; i <= Math.min(pdf.numPages, 20); i++) {
+    const c = await (await pdf.getPage(i)).getTextContent();
+    text += c.items.map(it => it.str).join(' ') + '\n\n';
+  }
+  return text.trim().slice(0, 24000);
+}
+
+// Scanned PDFs have no text layer: render pages to images for the vision model.
+export async function pdfPageImages(blob, maxPages = 8) {
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+  const out = [];
+  for (let i = 1; i <= Math.min(pdf.numPages, maxPages); i++) {
+    const page = await pdf.getPage(i);
+    const vp = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, 1400 / Math.max(vp.width, vp.height));
+    const v = page.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = v.width; c.height = v.height;
+    await page.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+    out.push(c.toDataURL('image/jpeg', 0.8));
+  }
+  return out;
+}
+
+export function fileToJpegDataUrl(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Could not open that photo.')); };
+    img.src = url;
+  });
+}
+
+export async function transcribeImages(dataUrls, onPage) {
+  let text = '';
+  for (let i = 0; i < dataUrls.length; i++) {
+    onPage?.(i + 1, dataUrls.length);
+    const part = await request([{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'This is a page of a knitting pattern. Transcribe ALL the text exactly as written, including row-by-row instructions, size numbers in brackets, abbreviations and notes. If there is a chart, describe it row by row. Output only the transcription.' },
+        { type: 'image_url', image_url: { url: dataUrls[i] } },
+      ],
+    }], { maxTokens: 4000, timeout: 120000 });
+    text += part + '\n\n';
+  }
+  return text.trim().slice(0, 24000);
+}
+
+export async function analysePattern(text) {
+  const raw = await ask(
+    `Analyse this knitting pattern carefully. Return ONLY valid JSON (no markdown, no explanation):
+{
+  "patternName": "name",
+  "garmentType": "sweater/hat/shawl/etc",
+  "description": "1-2 sentence description",
+  "materials": { "yarn": "...", "needles": "...", "gauge": "..." },
+  "questions": [
+    { "id": "size", "question": "Which size?", "type": "choice", "options": ["XS","S","M","L","XL"] }
+  ]
+}
+Only include questions actually needed (sizes if multiple exist, versions if the pattern has variants). Use empty array if no questions needed.
+
+Pattern text:
+${text.slice(0, 5000)}`,
+    'You are an expert knitting pattern analyst. Extract information accurately. Return ONLY valid JSON.'
+  );
+  const meta = parseJson(raw);
+  if (!meta) throw new Error('The AI could not make sense of this pattern. Try again, or try another model in Settings.');
+  return meta;
+}
+
+// Pass A: the full ordered list of sections, without instructions.
+export async function planSections(text, answers) {
+  const answerStr = Object.entries(answers).map(([k, v]) => `${k}: ${v}`).join(', ') || 'no choices needed';
+  const raw = await ask(
+    `Read this knitting pattern completely. User size choices: ${answerStr}.
+
+List EVERY section from start to bind-off in order. Include gauge, cast-on, every body section, front/back/sleeve panels, neckline, finishing — everything. Do not skip any section.
+
+Return ONLY valid JSON:
+{
+  "patternName": "name",
+  "sizeChosen": "chosen size or One Size",
+  "sections": [
+    { "id": "s1", "title": "Gauge Swatch", "type": "setup", "badge": "Gauge",
+      "description": "One plain-English sentence describing what this section does.",
+      "progress": { "type": "rows", "target": 4, "label": "rows" } }
+  ]
+}
+
+No "instructions" field yet — just the section list.
+For progress.type: "rows", "rounds", "stitches", or "none".
+For type: cast-on, ribbing, stockinette, increases, decreases, short-rows, cables, shaping, colorwork, finishing, setup.
+
+Pattern:
+${text.slice(0, 24000)}`,
+    'You are an expert knitting pattern analyst. Return ONLY valid JSON with the complete section list.'
+  );
+  const plan = parseJson(raw);
+  if (!plan?.sections?.length) throw new Error('The AI could not split this pattern into sections. Try again.');
+  plan.sections = plan.sections.map((s, i) => ({
+    ...s, id: s.id || `s${i}`, instructions: [], currentProgress: 0, currentStep: 0, isComplete: false, counters: [],
+  }));
+  return plan;
+}
+
+// Pass B: one section's instructions, with the full section order for boundaries.
+export async function sectionInstructions(text, sections, idx) {
+  const section = sections[idx];
+  const orderedList = sections.map((s, i) => `${i + 1}. ${s.title}${i === idx ? '   ← THIS section' : ''}`).join('\n');
+  const prevTitle = idx > 0 ? sections[idx - 1].title : null;
+  const nextTitle = idx < sections.length - 1 ? sections[idx + 1].title : null;
+  const raw = await ask(
+    `You are extracting the step-by-step instructions for ONE section of a larger knitting pattern.
+
+Full section order (for context only):
+${orderedList}
+
+You are filling section ${idx + 1}: "${section.title}" (${section.type}).
+Previous section (already completed by the knitter): ${prevTitle ? `"${prevTitle}"` : 'none — this is the first section'}
+Next section (do NOT include its rows): ${nextTitle ? `"${nextTitle}"` : 'none — this is the last section'}
+
+ACCURACY RULES — these matter most:
+- Output ONLY the rows/rounds the knitter works DURING this section. Stop where the next section begins.
+- The knitter has ALREADY finished every earlier section. Never repeat one-time setup steps that belong to an earlier section — e.g. casting on, returning held stitches to the needle, rejoining/reattaching yarn, or placing markers for the first time. If you see such a setup line, it belongs to the section where it first happens, not here.
+- If THIS section is written by reference (e.g. "work same as front", "work as for back", "rep as for sleeve"), DO NOT output the reference sentence. Instead reproduce the ACTUAL rows from the referenced section that match THIS section's specific purpose.
+- Every "original" must be a row/round the knitter actually works now in THIS section. If a row was already covered by a previous section, leave it out.
+
+WRITING RULES:
+- Write for a BEGINNER. Plain English for every instruction.
+- For every row or round with a stitch pattern, add a "highlight" with the exact notation, starting with the row or round number when there is one (e.g. "Row 1: k2, p2 to end").
+- Keep the exact pattern wording in "original". Write a friendly version in "plain".
+- Include every abbreviation used with a clear beginner explanation.
+- In "warnings", list 1–2 short sentences about common beginner mistakes or tricky moments specific to THIS section. Keep each warning under 15 words. Use an empty array if nothing is especially tricky.
+
+Return ONLY valid JSON for this one section:
+{
+  "instructions": [
+    {
+      "step": 1,
+      "original": "exact text from pattern",
+      "plain": "friendly plain-English for a beginner",
+      "highlight": "Row 1: k2, p2 repeat to end",
+      "abbreviations": [{"abbr": "k2", "meaning": "Knit 2 stitches — insert needle, wrap yarn, pull through"}]
+    }
+  ],
+  "warnings": ["Don't pull too tight — you need room to insert the needle on the next row"]
+}
+
+Omit "highlight" only if the instruction has no specific stitch pattern notation.
+
+Full pattern text:
+${text.slice(0, 24000)}`,
+    'You are an expert knitting guide creator writing for beginners. You follow section boundaries exactly and never duplicate setup steps from earlier sections. Return ONLY valid JSON.',
+    4000
+  );
+  const result = parseJson(raw);
+  if (!result?.instructions?.length) throw new Error('No instructions came back for this section.');
+  return { instructions: result.instructions, warnings: result.warnings || [] };
+}
+
+export async function adviseDeviation(project, s, userText) {
+  const instrText = (s.instructions || []).slice(0, 12)
+    .map((it, i) => `${i + 1}. ${it.plain}${it.original ? `  [pattern: ${it.original}]` : ''}`).join('\n') || '(no instructions captured)';
+  const target = s.progress?.target ? `${s.currentProgress || 0} of ${s.progress.target} ${s.progress.label || 'rows'}` : 'n/a';
+  const raw = await ask(
+    `You are advising a knitter who has deviated from the pattern.
+
+Pattern: ${project.guide?.patternName || project.name}
+Current section: "${s.title}" (${s.type || 'section'})
+What this section does: ${s.description || '(no description)'}
+Instructions for this section:
+${instrText}
+Progress: ${target}
+
+The knitter says:
+"${userText}"
+
+Judge how much this deviation matters for THIS section. Small stitch-count differences (1–2 sts) are often fine in plain body/stockinette areas, but matter a lot where shaping, symmetry or fit depend on exact counts (armholes, necklines, shoulders, raglan lines), or where a later step needs an exact number.
+
+Return ONLY valid JSON:
+{
+  "verdict": "safe" | "caution" | "avoid",
+  "advice": "2–4 short, encouraging sentences in plain English. If safe: say so and explain exactly how to adjust the remaining rows or counts. If caution: explain the risk and how to decide. If avoid: gently explain why keeping it changes the shape/fit, and what to do instead.",
+  "adjusted": "optional corrected version of the current instruction using their numbers, or empty string"
+}`,
+    'You are an expert knitting advisor. You give accurate, practical, encouraging guidance and make smart judgments about when pattern deviations are safe to keep. Return ONLY valid JSON.',
+    1200
+  );
+  const r = parseJson(raw);
+  if (!r?.advice) throw new Error('No advice came back. Try again.');
+  return { verdict: ['safe', 'caution', 'avoid'].includes(r.verdict) ? r.verdict : 'caution', advice: r.advice, adjusted: r.adjusted || '' };
+}
+
+// ── Chat ────────────────────────────────────────────────────────────────────
+export function chatSystemPrompt(p, section) {
+  let prompt = `You are a friendly, knowledgeable knitting expert. Help with reading patterns, abbreviations and techniques, fixing mistakes, yarn substitutions, sizing and pattern maths. Be concise and practical, and explain jargon. Use metric units unless asked otherwise.`;
+  if (!p) return prompt;
+  prompt += `\n\nThe knitter is asking about their project "${p.name}"${p.designer ? ` (${p.designer})` : ''}.`;
+  if (p.sizes) prompt += `\nSize / fit: ${p.sizes}`;
+  if (p.pick?.yarn) prompt += `\nYarn they're using: ${p.pick.yarn}${p.pick.needles ? `, needles ${p.pick.needles}` : ''}.`;
+  if (p.pattern?.yarn) prompt += `\nThe pattern calls for: ${p.pattern.yarn}${p.pattern.gauge ? `, gauge ${p.pattern.gauge}` : ''}.`;
+  if (p.notes) prompt += `\nTheir notes:\n${p.notes.slice(0, 1500)}`;
+  if (p.patternText) prompt += `\n\nPattern text (may be truncated):\n${p.patternText.slice(0, 3000)}`;
+  if (section) {
+    prompt += `\n\nThey are working on the "${section.title}" section. ${section.description || ''}`;
+    if (section.progress?.target) prompt += ` They have done ${section.currentProgress || 0} of ${section.progress.target} ${section.progress.label || 'rows'}.`;
+    const instr = (section.instructions || []).slice(0, 8).map((x, i) => `${i + 1}. ${x.plain}`).join('\n');
+    if (instr) prompt += `\nInstructions for this section:\n${instr}`;
+  }
+  return prompt;
+}
+
+export const chat = (system, history) =>
+  request([{ role: 'system', content: system }, ...history], { timeout: 45000 });

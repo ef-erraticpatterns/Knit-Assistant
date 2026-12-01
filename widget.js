@@ -5,7 +5,7 @@
   // ── Styles ──────────────────────────────────────────────────────────────────
   const CSS = `
     .cfb-btn {
-      position: fixed; bottom: 20px; right: 16px; z-index: 9000;
+      position: fixed; bottom: calc(env(safe-area-inset-bottom) + 84px); right: 16px; z-index: 9000;
       width: 44px; height: 44px; border-radius: 50%;
       background: #1a0f2e; color: #fff; border: none;
       font-size: 20px; cursor: pointer; display: flex; align-items: center;
@@ -21,7 +21,7 @@
       pointer-events: none; border: 2px solid #fff;
     }
     .cfb-panel {
-      position: fixed; bottom: 74px; right: 12px; z-index: 9000;
+      position: fixed; bottom: calc(env(safe-area-inset-bottom) + 138px); right: 12px; z-index: 9000;
       width: 300px; max-height: 520px;
       background: #fff; border-radius: 10px;
       box-shadow: 0 4px 24px rgba(0,0,0,0.18);
@@ -165,7 +165,7 @@
       transition: top 0.05s, left 0.05s, width 0.05s, height 0.05s;
     }
     @media (max-width: 768px) {
-      .cfb-panel { width: calc(100vw - 24px); right: 12px; bottom: 74px; }
+      .cfb-panel { width: calc(100vw - 24px); right: 12px; bottom: calc(env(safe-area-inset-bottom) + 138px); }
     }
   `;
 
