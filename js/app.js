@@ -1,0 +1,1097 @@
+import {
+  state, save, uid, STATUSES, project, putBlob, getBlob, delBlob, blobUrl, storePhoto,
+  migrateInlinePdfs, exportBackup, parseBackup, mergeBackup, setQuotaHandler,
+} from './store.js';
+import * as AI from './ai.js';
+import { GLOSSARY } from './glossary.js';
+
+// ── DOM helpers ─────────────────────────────────────────────────────────────
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'style') e.style.cssText = v;
+    else if (k === 'svg') e.innerHTML = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && typeof v !== 'string') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) {
+    if (c == null || c === false || c === '') continue;
+    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+const ICONS = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
+  send: '<path d="M4 12l16-8-6 16-2-7z"/>',
+  gear: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
+};
+const icon = name => {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  return t.content.firstChild;
+};
+const iconBtn = (name, label, onclick, cls = '') => h('button', { class: `icon-btn ${cls}`, 'aria-label': label, title: label, onclick }, icon(name));
+const gearBtn = () => iconBtn('gear', 'Settings', openSettings);
+const chip = (label, on, onclick) => h('button', { class: `chip${on ? ' on' : ''}`, onclick }, label);
+const safeUrl = u => (/^https?:\/\//i.test(u || '') ? u : '');
+const safeColor = c => (/^#[0-9a-f]{3,8}$/i.test(c || '') ? c : '');
+const eur = n => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(n);
+const statusLabel = s => (STATUSES.find(([k]) => k === s) || [s, s])[1];
+const statusPill = s => h('span', { class: `pill s-${s}` }, statusLabel(s));
+const now = () => new Date().toISOString();
+const unitOne = l => ({ rows: 'row', rounds: 'round', stitches: 'stitch' }[l] || 'row');
+
+const view = document.getElementById('view');
+const top = document.getElementById('top');
+const toastEl = document.getElementById('toast');
+let toastTimer;
+function toast(msg) {
+  toastEl.textContent = msg; toastEl.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3200);
+}
+setQuotaHandler(() => toast('Storage is full. Export a backup in Settings and remove old photos.'));
+
+function setTop(...nodes) { top.replaceChildren(...nodes.flat().filter(Boolean)); }
+
+function empty(title, text, ...actions) {
+  return h('div', { class: 'empty' }, h('h2', {}, title), h('p', {}, text), ...actions);
+}
+
+// Two taps to delete, so a stray tap never loses anything.
+function dangerBtn(label, onConfirm, cls = 'btn danger small') {
+  const b = h('button', { class: cls }, label);
+  let armed = false, t;
+  b.addEventListener('click', () => {
+    if (!armed) { armed = true; b.textContent = 'Tap again to confirm'; t = setTimeout(() => { armed = false; b.textContent = label; }, 4000); return; }
+    clearTimeout(t); onConfirm();
+  });
+  return b;
+}
+
+// ── Pictures ────────────────────────────────────────────────────────────────
+const POOL = ['#3d5fd0', '#8db3cf', '#d8a1b6', '#a9be93', '#e7a51e', '#c9b8a6', '#6c8f6b', '#cbb9c9', '#24405e', '#b5654a'];
+function hash(s) { let x = 0; for (const c of String(s || '')) x = (x * 31 + c.charCodeAt(0)) | 0; return Math.abs(x); }
+
+// A knitted-swatch drawing in the project's yarn colours, used when there is no photo.
+function swatch(palette, seed, ratio = 1.25, cls = '') {
+  let cols = (palette || []).map(c => safeColor(c.hex || c)).filter(Boolean);
+  if (!cols.length) { const k = hash(seed); cols = [POOL[k % POOL.length], POOL[(k >> 3) % POOL.length]]; }
+  const W = 120, H = Math.round(120 * ratio), stripe = 3 + (hash(seed) % 4);
+  let rows = '';
+  for (let r = 0, y = -4; y < H + 4; r++, y += 8) {
+    const c = cols[Math.floor(r / stripe) % cols.length];
+    for (let x = -2; x < W + 12; x += 12) rows += `<use href="#ka-v" x="${x}" y="${y}" fill="${c}"/>`;
+  }
+  return h('div', {
+    class: `swatch ${cls}`, style: `aspect-ratio:1/${ratio}`, 'aria-hidden': 'true',
+    svg: `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice"><defs><g id="ka-v"><ellipse cx="3.4" cy="5" rx="2.5" ry="5.2" transform="rotate(-32 3.4 5)"/><ellipse cx="8.6" cy="5" rx="2.5" ry="5.2" transform="rotate(32 8.6 5)"/></g></defs><rect width="${W}" height="${H}" fill="${cols[0]}"/><rect width="${W}" height="${H}" fill="#000" opacity=".35"/>${rows}</svg>`,
+  });
+}
+
+function pic(ref, { palette, seed, ratio = 1.25, cls = '', alt = '' } = {}) {
+  const fallback = () => swatch(palette, seed, ratio, cls);
+  if (!ref?.url && !ref?.id) return fallback();
+  const img = h('img', { class: cls, alt, loading: 'lazy', decoding: 'async' });
+  img.addEventListener('error', () => img.replaceWith(fallback()), { once: true });
+  if (ref.url) img.src = ref.url;
+  else blobUrl(ref.id).then(u => { if (u) img.src = u; else img.replaceWith(fallback()); });
+  return img;
+}
+
+function imageInUse(ref) {
+  if (!ref?.id) return false;
+  return state.projects.some(p => p.cover?.id === ref.id) || state.wishlist.some(w => w.image?.id === ref.id);
+}
+function dropImage(ref) { if (ref?.id && !imageInUse(ref)) delBlob(ref.id); }
+
+// ── Sheet (bottom drawer) ───────────────────────────────────────────────────
+const sheetEl = document.getElementById('sheet');
+let sheetClose = null, sheetLocked = false;
+function openSheet(title, ...body) {
+  sheetLocked = false;
+  const inner = h('div', { class: 'sheet-in' },
+    h('div', { class: 'sheet-head' }, h('h2', {}, title), iconBtn('x', 'Close', closeSheet)), ...body);
+  sheetEl.replaceChildren(inner);
+  if (!sheetEl.open) sheetEl.showModal();
+  inner.scrollTop = 0;
+}
+function lockSheet(on) {
+  sheetLocked = on;
+  const x = sheetEl.querySelector('.sheet-head .icon-btn');
+  if (x) x.hidden = on;
+}
+function closeSheet() { if (sheetEl.open) sheetEl.close(); }
+sheetEl.addEventListener('cancel', e => { if (sheetLocked) e.preventDefault(); });
+sheetEl.addEventListener('click', e => { if (e.target === sheetEl && !sheetLocked) closeSheet(); });
+sheetEl.addEventListener('close', () => { const f = sheetClose; sheetClose = null; f?.(); });
+
+function choose(title, text, options) {
+  return new Promise(res => {
+    let picked = null;
+    openSheet(title, text ? h('p', { style: 'margin:0' }, text) : null,
+      h('div', { class: 'choices' }, options.map(o => h('button', {
+        class: `btn ${o.cls || ''}`, onclick: () => { picked = o.value; closeSheet(); },
+      }, o.label))));
+    sheetClose = () => res(picked);
+  });
+}
+
+function field(label, input) { return h('label', { class: 'field' }, label, input); }
+
+// ── Routing ─────────────────────────────────────────────────────────────────
+const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+const ui = {
+  tab: lsGet('ka-tab') || 'projects', projectId: null, seg: 'projects', pfilter: 'all', wfilter: 'all',
+  q: '', askProject: undefined, askSection: null, draft: '',
+};
+let lastKey = '';
+
+function go(tab) { ui.tab = tab; ui.projectId = null; lsSet('ka-tab', tab); render(); }
+function openProject(id) { ui.tab = 'projects'; ui.projectId = id; lsSet('ka-tab', 'projects'); render(); }
+function knit(p, sectionId) {
+  state.activeId = p.id;
+  if (sectionId && p.guide) p.guide.currentId = sectionId;
+  save(); go('knitting');
+}
+
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
+
+function render() {
+  const key = ui.tab + '|' + (ui.projectId || '');
+  const keep = key === lastKey ? view.scrollTop : 0;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  document.body.dataset.tab = ui.tab;
+  const node = { wishlist: viewWishlist, projects: viewProjects, knitting: viewKnitting, glossary: viewGlossary, ask: viewAsk }[ui.tab]?.() || viewProjects();
+  view.replaceChildren(node);
+  view.scrollTop = keep;
+  lastKey = key;
+  wakeLock(ui.tab === 'knitting');
+}
+
+// ── Wishlist ────────────────────────────────────────────────────────────────
+const KINDS = ['Sweater', 'Cardigan', 'Top', 'Vest', 'Accessory', 'Bag', 'Socks & slippers', 'Home', 'Other'];
+
+function viewWishlist() {
+  setTop(h('h1', {}, 'Wishlist'), iconBtn('plus', 'Save a pattern', () => wishForm(), 'primary'), gearBtn());
+  const items = [...state.wishlist].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  if (!items.length) return empty('Nothing saved yet', 'Save patterns you’d love to knit one day: paste the link and add a photo.',
+    h('button', { class: 'btn primary', onclick: () => wishForm() }, 'Save a pattern'));
+  const kinds = KINDS.filter(k => items.some(w => w.kind === k));
+  if (ui.wfilter !== 'all' && !kinds.includes(ui.wfilter)) ui.wfilter = 'all';
+  const list = items.filter(w => ui.wfilter === 'all' || w.kind === ui.wfilter);
+  return h('div', { class: 'wrap' },
+    kinds.length ? h('div', { class: 'chips' },
+      chip(`All ${items.length}`, ui.wfilter === 'all', () => { ui.wfilter = 'all'; render(); }),
+      kinds.map(k => chip(k, ui.wfilter === k, () => { ui.wfilter = k; render(); }))) : null,
+    h('div', { class: 'board' }, list.map(w => h('button', { class: 'pin', onclick: () => wishDetail(w.id) },
+      pic(w.image, { palette: w.palette, seed: w.title, alt: w.title }),
+      h('div', { class: 'pb' },
+        w.projectId && project(w.projectId) ? h('span', { class: 'tag', style: 'align-self:flex-start' }, 'In projects') : null,
+        h('b', {}, w.title), w.designer ? h('small', {}, w.designer) : null)))));
+}
+
+function wishDetail(id) {
+  const w = state.wishlist.find(x => x.id === id);
+  if (!w) return;
+  const linked = w.projectId && project(w.projectId);
+  openSheet(w.title,
+    w.image ? pic(w.image, { cls: 'sheet-img', palette: w.palette, seed: w.title, alt: w.title }) : null,
+    w.designer || w.kind ? h('div', { class: 'meta' }, w.designer, w.kind ? h('span', { class: 'tag' }, w.kind) : null) : null,
+    w.note ? h('p', { style: 'margin:0;white-space:pre-wrap' }, w.note) : null,
+    h('div', { class: 'row-btns' },
+      safeUrl(w.url) ? h('a', { class: 'btn', href: w.url, target: '_blank', rel: 'noopener' }, 'Open pattern page') : null,
+      linked
+        ? h('button', { class: 'btn primary', onclick: () => { closeSheet(); openProject(w.projectId); } }, 'Open project')
+        : h('button', { class: 'btn primary', onclick: () => startProject(w) }, 'Start as project')),
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn small', onclick: () => wishForm(w) }, 'Edit'),
+      dangerBtn('Remove from wishlist', () => {
+        state.wishlist = state.wishlist.filter(x => x.id !== w.id);
+        dropImage(w.image); save(); closeSheet(); render();
+      })));
+}
+
+function startProject(w) {
+  const p = {
+    id: uid(), name: w.title, designer: w.designer || '', url: w.url || '', notes: w.note || '',
+    cover: w.image || null, palette: w.palette || [], kind: w.kind || '', status: 'idea',
+    counters: [], shopping: [], createdAt: now(), updatedAt: now(),
+  };
+  state.projects.unshift(p);
+  w.projectId = p.id;
+  save(); closeSheet(); openProject(p.id);
+}
+
+async function linkPreview(url) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(url), { signal: ctrl.signal });
+    const j = await r.json();
+    if (j.status !== 'success') throw new Error('no preview');
+    let title = j.data.title || '', designer = j.data.author || '';
+    const m = title.match(/^(.*?) pattern by (.+?)(?:\s+[-–|].*)?$/i);
+    if (m) { title = m[1]; designer = designer || m[2]; }
+    return { title: title.trim(), designer: designer.trim(), image: safeUrl(j.data.image?.url) || null };
+  } finally { clearTimeout(t); }
+}
+
+function photoPicker(initial, onPick) {
+  const prevWrap = h('div', {}, initial ? pic(initial, { cls: 'preview' }) : null);
+  const input = h('input', { type: 'file', accept: 'image/*' });
+  input.addEventListener('change', () => {
+    const f = input.files[0];
+    if (!f) return;
+    onPick(f);
+    prevWrap.replaceChildren(h('img', { class: 'preview', src: URL.createObjectURL(f), alt: '' }));
+  });
+  return { el: h('div', { class: 'form' }, prevWrap, h('label', { class: 'upload' }, icon('camera'), initial ? 'Change photo' : 'Add a photo or screenshot', input)), prevWrap };
+}
+
+function wishForm(w) {
+  let image = w?.image || null, file = null;
+  const url = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://www.ravelry.com/patterns/library/…', value: w?.url || '' });
+  const title = h('input', { placeholder: 'Norma Sweater', value: w?.title || '' });
+  const designer = h('input', { placeholder: 'My Favourite Things', value: w?.designer || '' });
+  const kind = h('select', {}, h('option', { value: '' }, 'Choose…'), KINDS.map(k => h('option', { value: k, selected: w?.kind === k }, k)));
+  const note = h('textarea', { placeholder: 'What you like about it, yarn ideas, who it’s for' }, w?.note || '');
+  const msg = h('p', { class: 'hint small muted', style: 'margin:0' });
+  const photo = photoPicker(image, f => { file = f; });
+  const fetchBtn = h('button', { class: 'btn small', type: 'button' }, 'Get details');
+  fetchBtn.addEventListener('click', async () => {
+    if (!safeUrl(url.value.trim())) { msg.textContent = 'Paste a link starting with https:// first.'; return; }
+    fetchBtn.disabled = true; msg.textContent = 'Looking up the link…';
+    try {
+      const d = await linkPreview(url.value.trim());
+      if (d.title && !title.value) title.value = d.title;
+      if (d.designer && !designer.value) designer.value = d.designer;
+      if (d.image && !file) { image = { url: d.image }; photo.prevWrap.replaceChildren(pic(image, { cls: 'preview' })); }
+      msg.textContent = d.image ? 'Found it. Check the details below.' : 'Found the name but no picture. Add a screenshot instead.';
+    } catch { msg.textContent = 'That site didn’t share its details. Fill them in and add a screenshot.'; }
+    fetchBtn.disabled = false;
+  });
+  const saveBtn = h('button', { class: 'btn primary wide' }, w ? 'Save changes' : 'Save to wishlist');
+  saveBtn.addEventListener('click', async () => {
+    if (!title.value.trim()) { title.focus(); msg.textContent = 'Give it a name first.'; return; }
+    if (url.value.trim() && !safeUrl(url.value.trim())) { msg.textContent = 'The link should start with https://'; return; }
+    saveBtn.disabled = true;
+    try {
+      if (file) { const old = w?.image; image = await storePhoto(file); if (old && old.id !== image.id) setTimeout(() => dropImage(old)); }
+      const data = { title: title.value.trim(), url: url.value.trim(), designer: designer.value.trim(), kind: kind.value, note: note.value.trim(), image };
+      if (w) Object.assign(w, data);
+      else state.wishlist.unshift({ id: uid(), createdAt: now(), palette: [], ...data });
+      save(); closeSheet(); render();
+    } catch { msg.textContent = 'Couldn’t save that photo. Try a smaller one.'; saveBtn.disabled = false; }
+  });
+  openSheet(w ? 'Edit pattern' : 'Save a pattern',
+    h('div', { class: 'form' },
+      h('div', { class: 'field-row' }, field('Link', url), fetchBtn), msg,
+      field('Name', title), field('Designer', designer), field('Type', kind), field('Notes', note), photo.el, saveBtn));
+}
+
+// ── Projects ────────────────────────────────────────────────────────────────
+const ORDER = { knitting: 0, buying: 1, planning: 2, idea: 3, done: 4 };
+const guideDone = p => (p.guide?.sections || []).filter(s => s.isComplete).length;
+
+function viewProjects() {
+  const open = ui.projectId && project(ui.projectId);
+  if (open) return viewProject(open);
+  ui.projectId = null;
+  const stash = ui.seg === 'stash';
+  setTop(h('h1', {}, 'Projects'), iconBtn('plus', stash ? 'Add yarn' : 'New project', () => (stash ? stashForm() : projectForm()), 'primary'), gearBtn());
+  const seg = h('div', { class: 'seg' },
+    h('button', { class: stash ? '' : 'on', onclick: () => { ui.seg = 'projects'; render(); } }, 'Projects'),
+    h('button', { class: stash ? 'on' : '', onclick: () => { ui.seg = 'stash'; render(); } }, 'Stash'));
+  if (stash) return h('div', { class: 'wrap' }, seg, viewStash());
+  if (!state.projects.length) return h('div', { class: 'wrap' }, seg, empty('No projects yet',
+    'Start one here, from a pattern on your wishlist, or restore a backup in Settings.',
+    h('button', { class: 'btn primary', onclick: () => projectForm() }, 'New project'),
+    h('button', { class: 'btn ghost', onclick: openSettings }, 'Restore a backup')));
+  const counts = {};
+  state.projects.forEach(p => { counts[p.status] = (counts[p.status] || 0) + 1; });
+  if (ui.pfilter !== 'all' && !counts[ui.pfilter]) ui.pfilter = 'all';
+  const list = state.projects.filter(p => ui.pfilter === 'all' || p.status === ui.pfilter)
+    .sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  return h('div', { class: 'wrap' }, seg,
+    h('div', { class: 'chips' },
+      chip(`All ${state.projects.length}`, ui.pfilter === 'all', () => { ui.pfilter = 'all'; render(); }),
+      STATUSES.filter(([k]) => counts[k]).map(([k, l]) => chip(`${l} ${counts[k]}`, ui.pfilter === k, () => { ui.pfilter = k; render(); }))),
+    h('div', { class: 'grid' }, list.map(p => {
+      const total = p.guide?.sections?.length || 0;
+      return h('button', { class: 'pcard', onclick: () => openProject(p.id) },
+        pic(p.cover, { palette: p.palette, seed: p.name, cls: 'cover', alt: p.name }),
+        h('div', { class: 'pb' }, h('b', {}, p.name), h('div', {}, statusPill(p.status)),
+          total ? h('div', { class: 'bar' }, h('i', { class: guideDone(p) === total ? 'done' : '', style: `width:${Math.round(guideDone(p) / total * 100)}%` })) : null));
+    })));
+}
+
+function viewProject(p) {
+  setTop(h('button', { class: 'back', onclick: () => { ui.projectId = null; render(); } }, icon('back'), 'Projects'),
+    iconBtn('edit', 'Edit details', () => projectForm(p)));
+  const g = p.guide;
+  const sec = g ? currentSection(p) : null;
+
+  const photoInput = h('input', { type: 'file', accept: 'image/*', style: 'position:absolute;inset:0;opacity:0;width:100%' });
+  photoInput.addEventListener('change', async () => {
+    const f = photoInput.files[0]; if (!f) return;
+    try { const old = p.cover; p.cover = await storePhoto(f); p.updatedAt = now(); save(); dropImage(old); render(); }
+    catch { toast('Couldn’t save that photo. Try a smaller one.'); }
+  });
+
+  const status = h('select', { class: `status s-${p.status}`, 'aria-label': 'Status' },
+    STATUSES.map(([k, l]) => h('option', { value: k, selected: p.status === k }, l)));
+  status.addEventListener('change', () => { p.status = status.value; p.updatedAt = now(); save(); render(); });
+
+  const palette = (p.palette || []).filter(c => safeColor(c.hex));
+  const cta = g
+    ? h('button', { class: 'btn primary wide', onclick: () => knit(p) }, sec?.isComplete ? 'Open in Knitting' : `Continue knitting · ${sec?.title || ''}`)
+    : (p.status === 'knitting' || p.counters?.length)
+      ? h('button', { class: 'btn primary wide', onclick: () => knit(p) }, 'Open row counter') : null;
+
+  return h('div', { class: 'wrap' },
+    h('div', { class: 'hero' }, pic(p.cover, { palette: p.palette, seed: p.name, ratio: 0.75, alt: p.name }),
+      h('label', { class: 'icon-btn photo-btn', 'aria-label': 'Change photo', title: 'Change photo', style: 'position:absolute' }, icon('camera'), photoInput)),
+    h('div', { class: 'title-row' }, h('h2', {}, p.name), status),
+    (p.designer || safeUrl(p.url)) ? h('div', { class: 'meta' }, p.designer || null,
+      safeUrl(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, 'Pattern page') : null) : null,
+    p.sizes ? h('div', { class: 'small' }, h('b', {}, 'Size: '), p.sizes) : null,
+    palette.length ? h('div', { class: 'meta small' }, palette.map(c => h('span', {},
+      h('span', { class: 'dotc', style: `background:${c.hex}` }), c.name || ''))) : null,
+    cta,
+    patternCard(p),
+    yarnCard(p),
+    shoppingCard(p),
+    notesCard(p),
+    dangerBtn('Delete project', () => {
+      state.projects = state.projects.filter(x => x.id !== p.id);
+      state.wishlist.forEach(w => { if (w.projectId === p.id) delete w.projectId; });
+      if (state.activeId === p.id) state.activeId = null;
+      dropImage(p.cover); if (p.pdfId) delBlob(p.pdfId);
+      save(); ui.projectId = null; render();
+    }));
+}
+
+function patternCard(p) {
+  const g = p.guide;
+  if (!g) return h('div', { class: 'card' }, h('h3', {}, 'Pattern'),
+    h('p', { class: 'hint' }, 'Add the pattern and it gets split into parts, each with its rows written out in plain English and a row counter.'),
+    h('button', { class: 'btn primary', onclick: () => openWizard(p) }, 'Add pattern'));
+  const cur = currentSection(p);
+  const total = g.sections.length, done = guideDone(p);
+  return h('div', { class: 'card' },
+    h('div', { class: 'title-row' }, h('h3', {}, 'Pattern'), h('span', { class: 'pill' }, `${done} of ${total} parts done`)),
+    h('p', { class: 'hint' }, [g.patternName, g.sizeChosen].filter(Boolean).join(' · ')),
+    h('div', { class: 'secs' }, g.sections.map(s => {
+      const t = s.progress?.target && s.progress.type !== 'none' ? s.progress.target : 0;
+      const pct = s.isComplete ? 100 : t ? Math.round((s.currentProgress || 0) / t * 100) : 0;
+      return h('button', { class: 'sec-row', onclick: () => knit(p, s.id) },
+        h('span', { class: `dot ${s.isComplete ? 'done' : s === cur ? 'now' : ''}` }),
+        h('span', {}, s.title),
+        h('em', {}, s.isComplete ? 'done' : t ? `${s.currentProgress || 0} / ${t}` : ''),
+        t || s.isComplete ? h('div', { class: 'bar' }, h('i', { class: s.isComplete ? 'done' : '', style: `width:${pct}%` })) : null);
+    })),
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn small', onclick: () => refixGuide(p) }, 'Refresh wording'),
+      dangerBtn('Replace pattern', () => { p.guide = null; save(); render(); openWizard(p); }, 'btn small')));
+}
+
+function yarnBox(label, o, cls) {
+  if (!o || !Object.keys(o).length) return null;
+  const rows = [['Weight', o.weight], ['Fibre', o.fibre], ['Length', o.perBall], ['Gauge', o.gauge], ['Needles', o.needles],
+    ['Amount', o.amount], ['Shop', o.shop], ['Price', o.pricePer != null ? `${eur(o.pricePer)} / ball` : o.price]].filter(([, v]) => v);
+  return h('div', { class: `yarn ${cls || ''}` },
+    h('span', { class: 'lab' }, label),
+    h('span', { class: 'name' }, safeUrl(o.url) ? h('a', { href: o.url, target: '_blank', rel: 'noopener' }, o.yarn) : o.yarn),
+    rows.length ? h('dl', { class: 'kv' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : null,
+    o.rule ? h('div', { class: 'small' }, o.rule) : null,
+    o.why ? h('div', { class: 'small' }, o.why) : null,
+    o.alternatives?.length ? h('div', { class: 'small muted' }, 'Also possible: ',
+      o.alternatives.map(a => [a.yarn, a.note ? ` (${a.note})` : '']).flatMap((x, i) => (i ? ['; ', x] : [x]))) : null);
+}
+
+function yarnCard(p) {
+  if (!p.pattern?.yarn && !p.pick?.yarn) return null;
+  return h('div', { class: 'card' }, h('h3', {}, 'Yarn'),
+    h('div', { class: 'yarns' }, yarnBox('Pattern calls for', p.pattern), yarnBox('Your yarn', p.pick, 'pick')));
+}
+
+function shoppingCard(p) {
+  const items = p.shopping || [];
+  let left = 0, cost = 0, unpriced = false;
+  items.forEach(r => {
+    if (r.bought) return;
+    const n = Number(r.buy) || 0;
+    left += n;
+    if (r.pricePer != null) cost += n * Number(r.pricePer); else if (n) unpriced = true;
+  });
+  return h('div', { class: 'card' },
+    h('div', { class: 'title-row' }, h('h3', {}, 'Shopping list'),
+      h('button', { class: 'btn ghost small', onclick: () => shopForm(p) }, 'Add item')),
+    items.length ? h('div', { class: 'shop' }, items.map((r, i) => {
+      const cb = h('input', { type: 'checkbox', checked: !!r.bought, 'aria-label': `Bought ${r.label}` });
+      cb.addEventListener('change', () => { r.bought = cb.checked; p.updatedAt = now(); save(); render(); });
+      return h('div', { class: `shop-row${r.bought ? ' got' : ''}` }, cb,
+        h('button', { class: 'what', style: 'border:0;background:none;padding:0;text-align:left;font-weight:600', onclick: () => shopForm(p, i) },
+          safeColor(r.hex) ? h('span', { class: 'dotc', style: `background:${r.hex}` }) : null, r.label),
+        h('span', { class: 'n' }, Number(r.buy) > 0 ? `${r.buy}×` : '', r.pricePer != null ? ` ${eur(r.pricePer)}` : ''),
+        r.use || r.have ? h('span', { class: 'use' }, [r.have ? `Have ${r.have}` : '', r.use].filter(Boolean).join(' · ')) : null);
+    })) : h('p', { class: 'hint' }, 'Nothing to buy yet.'),
+    items.length ? h('p', { class: 'hint' }, left
+      ? `Still to buy: ${left} ${left === 1 ? 'item' : 'items'}${cost ? `, about ${eur(cost)}${unpriced ? ' plus unpriced items' : ''}` : ''}`
+      : 'Everything’s bought.') : null);
+}
+
+function shopForm(p, i) {
+  const r = i != null ? p.shopping[i] : null;
+  const label = h('input', { placeholder: 'DROPS Kid-Silk 22 Aschgrau', value: r?.label || '' });
+  const buy = h('input', { type: 'number', inputmode: 'numeric', min: '0', value: r?.buy ?? '' });
+  const price = h('input', { type: 'number', inputmode: 'decimal', min: '0', step: '0.01', value: r?.pricePer ?? '' });
+  const use = h('input', { placeholder: 'What it’s for', value: r?.use || '' });
+  const color = h('input', { type: 'color', value: safeColor(r?.hex) || '#8db3cf', style: 'height:46px;padding:4px' });
+  openSheet(r ? 'Edit item' : 'Add item', h('div', { class: 'form' },
+    field('Item', label), h('div', { class: 'field-row' }, field('How many', buy), field('Price each (€)', price)),
+    field('Note', use), field('Colour', color),
+    h('button', { class: 'btn primary wide', onclick: () => {
+      if (!label.value.trim()) { label.focus(); return; }
+      const data = { label: label.value.trim(), buy: buy.value === '' ? '' : Number(buy.value), use: use.value.trim(), hex: color.value,
+        pricePer: price.value === '' ? undefined : Number(price.value) };
+      if (r) Object.assign(r, data); else (p.shopping ||= []).push({ ...data, bought: false });
+      p.updatedAt = now(); save(); closeSheet(); render();
+    } }, 'Save'),
+    r ? dangerBtn('Remove item', () => { p.shopping.splice(i, 1); save(); closeSheet(); render(); }) : null));
+}
+
+function notesCard(p) {
+  const ta = h('textarea', { class: 'notes', placeholder: 'Fit notes, changes you’re making, reminders…' }, p.notes || '');
+  let t;
+  ta.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { p.notes = ta.value; p.updatedAt = now(); save(); }, 500); });
+  ta.addEventListener('blur', () => { clearTimeout(t); if (p.notes !== ta.value) { p.notes = ta.value; save(); } });
+  return h('div', { class: 'card' }, h('h3', {}, 'Notes'), ta);
+}
+
+function projectForm(p) {
+  let file = null;
+  const name = h('input', { placeholder: 'Klein Cardigan', value: p?.name || '' });
+  const designer = h('input', { placeholder: 'Mochiknits', value: p?.designer || '' });
+  const url = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://…', value: p?.url || '' });
+  const sizes = h('input', { placeholder: 'Size 4, 6 cm ease', value: p?.sizes || '' });
+  const yarn = h('input', { placeholder: 'DROPS Brushed Alpaca Silk', value: p?.pick?.yarn || '' });
+  const status = h('select', {}, STATUSES.map(([k, l]) => h('option', { value: k, selected: (p?.status || 'planning') === k }, l)));
+  const photo = p ? null : photoPicker(null, f => { file = f; });
+  const msg = h('p', { class: 'hint small muted', style: 'margin:0' });
+  const saveBtn = h('button', { class: 'btn primary wide' }, p ? 'Save changes' : 'Create project');
+  saveBtn.addEventListener('click', async () => {
+    if (!name.value.trim()) { name.focus(); msg.textContent = 'Give it a name first.'; return; }
+    if (url.value.trim() && !safeUrl(url.value.trim())) { msg.textContent = 'The link should start with https://'; return; }
+    saveBtn.disabled = true;
+    const data = { name: name.value.trim(), designer: designer.value.trim(), url: url.value.trim(), sizes: sizes.value.trim(), status: status.value, updatedAt: now() };
+    if (p) {
+      Object.assign(p, data);
+      if (yarn.value.trim() || p.pick) p.pick = { ...(p.pick || {}), yarn: yarn.value.trim() };
+      save(); closeSheet(); render(); return;
+    }
+    const np = { id: uid(), ...data, counters: [], shopping: [], palette: [], createdAt: now(), cover: null };
+    if (yarn.value.trim()) np.pick = { yarn: yarn.value.trim() };
+    try { if (file) np.cover = await storePhoto(file); } catch { toast('The photo couldn’t be saved, but the project was.'); }
+    state.projects.unshift(np); save(); closeSheet(); openProject(np.id);
+  });
+  openSheet(p ? 'Edit project' : 'New project', h('div', { class: 'form' },
+    field('Name', name), field('Designer', designer), field('Pattern link', url), field('Size and fit', sizes),
+    field('Yarn you’re using', yarn), field('Status', status), photo?.el, msg, saveBtn));
+}
+
+// ── Stash ───────────────────────────────────────────────────────────────────
+function viewStash() {
+  if (!state.stash.length) return empty('Your stash is empty', 'Add yarn and notions you already own, so new projects can use them first.',
+    h('button', { class: 'btn primary', onclick: () => stashForm() }, 'Add yarn'));
+  return h('div', { class: 'skeins' }, state.stash.map(s => h('button', { class: 'skein', onclick: () => stashForm(s) },
+    h('span', { class: 'ball', style: `--c:${safeColor(s.hex) || 'var(--line)'}` }),
+    h('div', {}, h('b', {}, s.yarn), s.colour ? h('span', { class: 'muted' }, ` · ${s.colour}`) : null,
+      h('small', {}, [s.amount, s.note].filter(Boolean).join(' · '))))));
+}
+
+function stashForm(s) {
+  const yarn = h('input', { placeholder: 'Hobbii Snowstorm', value: s?.yarn || '' });
+  const colour = h('input', { placeholder: 'Dusty blue', value: s?.colour || '' });
+  const hex = h('input', { type: 'color', value: safeColor(s?.hex) || '#8db3cf', style: 'height:46px;padding:4px' });
+  const amount = h('input', { placeholder: '2.5 skeins (125 g)', value: s?.amount || '' });
+  const note = h('input', { placeholder: 'Planned for…', value: s?.note || '' });
+  openSheet(s ? 'Edit yarn' : 'Add yarn', h('div', { class: 'form' },
+    field('Yarn', yarn), h('div', { class: 'field-row' }, field('Colour name', colour), field('Colour', hex)),
+    field('How much', amount), field('Note', note),
+    h('button', { class: 'btn primary wide', onclick: () => {
+      if (!yarn.value.trim()) { yarn.focus(); return; }
+      const data = { yarn: yarn.value.trim(), colour: colour.value.trim(), hex: hex.value, amount: amount.value.trim(), note: note.value.trim() };
+      if (s) Object.assign(s, data); else state.stash.unshift({ id: uid(), ...data });
+      save(); closeSheet(); render();
+    } }, 'Save'),
+    s ? dangerBtn('Remove from stash', () => { state.stash = state.stash.filter(x => x.id !== s.id); save(); closeSheet(); render(); }) : null));
+}
+
+// ── Knitting ────────────────────────────────────────────────────────────────
+function currentSection(p) {
+  const secs = p.guide?.sections || [];
+  return secs.find(s => s.id === p.guide.currentId) || secs.find(s => !s.isComplete) || secs[secs.length - 1];
+}
+
+let wl = null;
+async function wakeLock(on) {
+  try {
+    if (on && !wl && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      wl = await navigator.wakeLock.request('screen');
+      wl.addEventListener('release', () => { wl = null; });
+    } else if (!on && wl) { await wl.release(); wl = null; }
+  } catch { wl = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakeLock(ui.tab === 'knitting'); });
+
+function pickProject() {
+  const list = [...state.projects].sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9));
+  const rows = list.map(p => h('button', { class: 'skein', onclick: () => { state.activeId = p.id; save(); closeSheet(); render(); } },
+    pic(p.cover, { palette: p.palette, seed: p.name, cls: 'ball', ratio: 1 }),
+    h('div', {}, h('b', {}, p.name), h('small', {}, statusLabel(p.status)))));
+  return rows.length ? h('div', { class: 'skeins' }, rows) : empty('No projects yet', 'Create a project first, then come back here to count rows.',
+    h('button', { class: 'btn primary', onclick: () => go('projects') }, 'Go to projects'));
+}
+
+function viewKnitting() {
+  const p = project(state.activeId);
+  if (!p) {
+    setTop(h('h1', {}, 'Knitting'), gearBtn());
+    return h('div', { class: 'wrap' }, h('p', { class: 'muted', style: 'margin:0' }, 'What are you knitting?'), pickProject());
+  }
+  setTop(h('h1', {}, h('span', { class: 'sub' }, 'Knitting'), p.name),
+    iconBtn('swap', 'Switch project', () => openSheet('Switch project', pickProject())), gearBtn());
+  const awake = 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null;
+  return p.guide?.sections?.length ? guided(p, awake) : countersOnly(p, awake);
+}
+
+// One big counter. `c` adapts it to a section or a plain project counter.
+function bigCounter({ label, get, set, target, onChange }) {
+  const num = h('div', { class: 'num', 'aria-live': 'polite' });
+  const fill = h('i');
+  const paint = () => {
+    num.replaceChildren(String(get()), target ? h('span', {}, ` / ${target}`) : '');
+    fill.style.width = target ? `${Math.min(100, Math.round(get() / target * 100))}%` : '0';
+  };
+  const change = d => {
+    const v = Math.max(0, Math.min(target || Infinity, get() + d));
+    if (v === get()) return;
+    set(v); save(); paint();
+    num.classList.remove('bump'); void num.offsetWidth; num.classList.add('bump');
+    navigator.vibrate?.(8);
+    onChange?.(v, d);
+  };
+  paint();
+  return h('div', { class: 'counter' }, h('span', { class: 'lab' }, label), num,
+    target ? h('div', { class: 'bar' }, fill) : null,
+    h('div', { class: 'btns' },
+      h('button', { 'aria-label': 'Undo one', onclick: () => change(-1) }, '−'),
+      h('button', { class: 'plus', 'aria-label': 'Add one', onclick: () => change(1) }, '+ 1')));
+}
+
+function miniCounter(c, list, owner) {
+  const v = h('span', { class: 'mv' }, String(c.value || 0));
+  const change = d => {
+    c.value = Math.max(0, (c.value || 0) + d);
+    v.textContent = String(c.value); save(); navigator.vibrate?.(6);
+  };
+  return h('div', { class: 'mini' },
+    h('button', { class: 'ml', style: 'all:unset;cursor:pointer', onclick: () => counterForm(list, owner, c) },
+      c.label, c.target ? h('small', {}, `of ${c.target}`) : h('small', {}, 'tap to edit')),
+    h('button', { 'aria-label': `Less ${c.label}`, onclick: () => change(-1) }, '−'), v,
+    h('button', { class: 'plus', 'aria-label': `More ${c.label}`, onclick: () => change(1) }, '+'));
+}
+
+function counterForm(list, owner, c) {
+  const label = h('input', { placeholder: 'Pattern repeats', value: c?.label || '' });
+  const target = h('input', { type: 'number', inputmode: 'numeric', min: '1', placeholder: 'Optional', value: c?.target || '' });
+  const value = h('input', { type: 'number', inputmode: 'numeric', min: '0', value: c?.value ?? 0 });
+  openSheet(c ? 'Edit counter' : 'Add a counter', h('div', { class: 'form' },
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'For repeats, decreases or anything else you need to count alongside the rows.'),
+    field('Name', label), h('div', { class: 'field-row' }, field('Count', value), field('Goal', target)),
+    h('button', { class: 'btn primary wide', onclick: () => {
+      if (!label.value.trim()) { label.focus(); return; }
+      const data = { label: label.value.trim(), target: Number(target.value) || undefined, value: Math.max(0, Number(value.value) || 0) };
+      if (c) Object.assign(c, data); else list.push({ id: uid(), ...data });
+      save(); closeSheet(); render();
+    } }, 'Save'),
+    c ? dangerBtn('Remove counter', () => { list.splice(list.indexOf(c), 1); save(); closeSheet(); render(); }) : null));
+}
+
+function countersOnly(p, awake) {
+  if (!p.counters?.length) { p.counters = [{ id: uid(), label: 'Rows', value: 0 }]; save(); }
+  const [main, ...rest] = p.counters;
+  return h('div', { class: 'wrap' },
+    bigCounter({ label: main.label, get: () => main.value || 0, set: v => { main.value = v; }, target: main.target }),
+    h('div', { class: 'minis' }, rest.map(c => miniCounter(c, p.counters, p)),
+      h('button', { class: 'btn ghost', onclick: () => counterForm(p.counters, p) }, '+ Add a counter')),
+    awake,
+    h('div', { class: 'card' }, h('h3', {}, 'Step-by-step help'),
+      h('p', { class: 'hint' }, 'Add the pattern and each part gets its rows written out, with a counter that knows when the part is finished.'),
+      h('button', { class: 'btn primary', onclick: () => openWizard(p) }, 'Add pattern')),
+    h('button', { class: 'btn ghost', onclick: () => openProject(p.id) }, 'Project details'));
+}
+
+const ROW_RE = /\b(?:rows?|rnds?|rounds?)\s*(\d+)(?:\s*(?:-|–|to|and)\s*(\d+))?/i;
+// When the row being worked matches a "Row N" instruction, jump to it.
+function autoStep(s) {
+  const n = (s.currentProgress || 0) + 1;
+  const i = (s.instructions || []).findIndex(it => {
+    const m = (it.highlight || it.original || '').match(ROW_RE);
+    return m && n >= Number(m[1]) && n <= Number(m[2] || m[1]);
+  });
+  if (i !== -1) s.currentStep = i;
+}
+
+function guided(p, awake) {
+  const g = p.guide, secs = g.sections, s = currentSection(p), idx = secs.indexOf(s);
+  const unit = s.progress?.label || 'rows';
+  const hasTarget = s.progress?.type !== 'none' && Number(s.progress?.target) > 0;
+  s.counters ||= [];
+  const instrBox = h('div', {}, instrCard(p, s));
+
+  const strip = h('div', { class: 'strip' }, secs.map((x, i) => h('button', {
+    class: `${x === s ? 'on' : ''} ${x.isComplete ? 'done' : ''}`,
+    onclick: () => { g.currentId = x.id; save(); render(); },
+  }, x.isComplete ? '✓' : null, `${i + 1}. ${x.title}`)));
+  requestAnimationFrame(() => strip.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' }));
+
+  const counter = bigCounter({
+    label: `${unit[0].toUpperCase()}${unit.slice(1)} done`,
+    get: () => s.currentProgress || 0, set: v => { s.currentProgress = v; },
+    target: hasTarget ? Number(s.progress.target) : null,
+    onChange: (v, d) => {
+      autoStep(s); save();
+      instrBox.replaceChildren(instrCard(p, s));
+      if (d > 0 && hasTarget && v >= Number(s.progress.target) && !s.isComplete) finishedPart(p, s);
+    },
+  });
+
+  return h('div', { class: 'wrap' },
+    strip,
+    h('div', {},
+      h('div', { class: 'title-row' }, h('h2', { style: 'margin:0;font:700 24px/1.15 var(--display)' }, s.title),
+        h('span', { class: 'pill' }, `Part ${idx + 1} of ${secs.length}`)),
+      s.description ? h('p', { class: 'muted', style: 'margin:4px 0 0' }, s.description) : null),
+    s.isComplete ? h('div', { class: 'note v-safe' }, h('span', { class: 'nl' }, 'Done'), h('p', {}, 'You finished this part.')) : null,
+    counter,
+    h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s)),
+      h('button', { class: 'btn ghost', onclick: () => counterForm(s.counters, s) }, '+ Add a counter')),
+    (s.warnings || []).map(w => h('div', { class: 'warning' }, w)),
+    instrBox,
+    allSteps(p, s),
+    notesBlock(p, s),
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn', onclick: () => { ui.askProject = p.id; ui.askSection = s.id; ui.draft = `I'm on “${s.title}”. `; go('ask'); } }, 'Ask about this part'),
+      h('button', { class: `btn ${s.isComplete ? '' : 'primary'}`, onclick: () => {
+        s.isComplete = !s.isComplete;
+        if (s.isComplete) { const next = secs.slice(idx + 1).find(x => !x.isComplete); if (next) g.currentId = next.id; }
+        save(); render();
+      } }, s.isComplete ? 'Mark not done' : 'Mark part done')),
+    awake);
+}
+
+async function finishedPart(p, s) {
+  const unit = s.progress?.label || 'rows';
+  const secs = p.guide.sections;
+  const next = secs.slice(secs.indexOf(s) + 1).find(x => !x.isComplete);
+  const ok = await choose(`That’s all ${s.progress.target} ${unit}`,
+    `You’ve reached the end of “${s.title}”. If the pattern gives a stitch count, check it now.`,
+    [{ label: next ? `Done, go to ${next.title}` : 'Done, that was the last part', value: true, cls: 'primary' },
+      { label: 'Not yet', value: false }]);
+  if (!ok) return;
+  s.isComplete = true;
+  if (next) p.guide.currentId = next.id;
+  else toast('Every part is done. Time to block it!');
+  save(); render();
+}
+
+function termSheet(a) {
+  const g = GLOSSARY.find(t => t.abbr.toLowerCase() === String(a.abbr).toLowerCase());
+  openSheet(a.abbr, h('p', { style: 'margin:0;font-size:17px' }, a.meaning || g?.desc || ''),
+    g && g.desc !== a.meaning ? h('p', { class: 'muted', style: 'margin:0' }, `${g.name}: ${g.desc}`) : null);
+}
+
+function instrCard(p, s) {
+  const list = s.instructions || [];
+  if (s._loading) return h('div', { class: 'card' }, h('div', { class: 'spinner' }), h('p', { class: 'hint', style: 'text-align:center' }, 'Writing out this part…'));
+  if (!list.length) return h('div', { class: 'card' },
+    h('p', { class: 'hint' }, s.loadError ? `The instructions for this part didn’t load: ${s.loadError}` : 'The instructions for this part didn’t load.'),
+    h('button', { class: 'btn primary', onclick: () => retrySection(p, s) }, 'Try again'));
+  const i = Math.min(s.currentStep || 0, list.length - 1);
+  const it = list[i];
+  const unit = s.progress?.label || 'rows';
+  const go = d => { s.currentStep = Math.max(0, Math.min(list.length - 1, i + d)); save(); render(); };
+  return h('div', { class: 'instr' },
+    h('div', { class: 'lab' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
+      s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
+    it.highlight ? h('code', {}, it.highlight) : null,
+    h('p', {}, it.plain || it.original),
+    it.original && it.original !== it.plain ? h('details', {}, h('summary', { class: 'small muted' }, 'Pattern wording'), h('p', { class: 'orig' }, it.original)) : null,
+    it.abbreviations?.length ? h('div', { class: 'terms' }, it.abbreviations.map(a => h('button', { class: 'term', onclick: () => termSheet(a) }, a.abbr))) : null,
+    list.length > 1 ? h('div', { class: 'stepnav' },
+      h('button', { class: 'btn small', disabled: i === 0, onclick: () => go(-1) }, 'Previous step'),
+      h('button', { class: 'btn small primary', disabled: i === list.length - 1, onclick: () => go(1) }, 'Next step')) : null);
+}
+
+function allSteps(p, s) {
+  const list = s.instructions || [];
+  if (list.length < 2) return null;
+  const cur = Math.min(s.currentStep || 0, list.length - 1);
+  return h('details', { class: 'all-steps' }, h('summary', {}, `All ${list.length} steps in this part`),
+    h('ol', { class: 'steps-list' }, list.map((it, i) => h('li', {}, h('button', {
+      class: i === cur ? 'on' : '', onclick: () => { s.currentStep = i; save(); render(); },
+    }, it.highlight ? h('code', {}, it.highlight) : null, it.plain)))));
+}
+
+const VERDICT = { safe: 'Fine to keep', caution: 'Your call', avoid: 'Better to fix' };
+function notesBlock(p, s) {
+  const notes = s.notes || [];
+  const ta = h('textarea', { class: 'notes', style: 'min-height:70px', placeholder: 'A note, or a change you made: “I have 73 stitches instead of 71”' });
+  const add = role => {
+    const text = ta.value.trim(); if (!text) { ta.focus(); return; }
+    if (role === 'ask') askAdvice(p, s, text);
+    else { (s.notes ||= []).push({ id: uid(), role: 'user', text, ts: Date.now() }); save(); render(); }
+  };
+  return h('div', { class: 'card' }, h('h3', {}, 'Notes for this part'),
+    notes.map(n => n.role === 'user'
+      ? h('div', { class: 'note' }, h('span', { class: 'nl' }, 'Your note'), h('p', {}, n.text))
+      : h('div', { class: `note v-${n.verdict || 'caution'}` }, h('span', { class: 'nl' }, VERDICT[n.verdict] || 'Advice'), h('p', {}, n.text),
+        n.adjusted ? h('code', {}, n.adjusted) : null)),
+    s._adjustLoading ? h('div', { class: 'note' }, h('p', {}, 'Thinking about your change…')) : null,
+    ta,
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn small', onclick: () => add('note') }, 'Save note'),
+      h('button', { class: 'btn small primary', onclick: () => add('ask') }, 'Ask if it’s OK')));
+}
+
+async function askAdvice(p, s, text) {
+  (s.notes ||= []).push({ id: uid(), role: 'user', text, ts: Date.now() });
+  s._adjustLoading = true; save(); render();
+  try {
+    const r = await AI.adviseDeviation(p, s, text);
+    s.notes.push({ id: uid(), role: 'ai', verdict: r.verdict, text: r.advice, adjusted: r.adjusted, ts: Date.now() });
+  } catch (e) {
+    s.notes.push({ id: uid(), role: 'ai', verdict: 'caution', text: `Couldn’t get advice: ${e.message}`, ts: Date.now() });
+  }
+  s._adjustLoading = false; save(); render();
+}
+
+async function retrySection(p, s) {
+  const text = p.patternText || '';
+  if (!text) { toast('No pattern text is saved for this project. Replace the pattern to read it again.'); return; }
+  s._loading = true; render();
+  try {
+    const r = await AI.sectionInstructions(text, p.guide.sections, p.guide.sections.indexOf(s));
+    s.instructions = r.instructions; s.warnings = r.warnings; delete s.loadError;
+  } catch (e) { s.loadError = e.message; toast(e.message); }
+  s._loading = false; save(); render();
+}
+
+// ── Pattern import wizard ───────────────────────────────────────────────────
+function progressView(title) {
+  const status = h('p', { style: 'margin:0;text-align:center;font-weight:600' }, 'Starting…');
+  const sub = h('p', { class: 'hint muted', style: 'margin:0;text-align:center' });
+  const fill = h('i');
+  openSheet(title, h('div', { class: 'spinner' }), status, h('div', { class: 'progress' }, fill), sub,
+    h('p', { class: 'hint muted small', style: 'margin:0;text-align:center' }, 'Keep the app open while this runs. It can take a few minutes for a long pattern.'));
+  lockSheet(true);
+  return {
+    set(msg, pct, detail) { status.textContent = msg; if (pct != null) fill.style.width = `${pct}%`; sub.textContent = detail || ''; },
+  };
+}
+
+function wizardError(p, msg) {
+  lockSheet(false);
+  openSheet('Something went wrong', h('div', { class: 'error' }, msg),
+    h('button', { class: 'btn primary', onclick: () => openWizard(p) }, 'Start again'));
+}
+
+function openWizard(p) {
+  if (!AI.getKey()) {
+    openSheet('Add your AI key first', h('p', { style: 'margin:0' }, 'Reading patterns uses AI through OpenRouter with your own key. Add it in Settings, then try again.'),
+      h('button', { class: 'btn primary', onclick: openSettings }, 'Open settings'));
+    return;
+  }
+  const pdf = h('input', { type: 'file', accept: 'application/pdf' });
+  const photos = h('input', { type: 'file', accept: 'image/*', multiple: true });
+  pdf.addEventListener('change', () => pdf.files[0] && readPattern(p, async ui2 => {
+    const blob = pdf.files[0];
+    p.pdfId = await putBlob('pdf-' + p.id, blob).catch(() => null);
+    ui2.set('Reading the PDF…', 10);
+    let text = await AI.pdfText(blob).catch(() => '');
+    if (text.length < 200) {
+      ui2.set('This PDF is a scan. Reading the pages as pictures…', 15);
+      const imgs = await AI.pdfPageImages(blob);
+      text = await AI.transcribeImages(imgs, (i, n) => ui2.set(`Reading page ${i} of ${n}…`, 15 + Math.round(i / n * 20)));
+    }
+    return text;
+  }));
+  photos.addEventListener('change', () => photos.files.length && readPattern(p, async ui2 => {
+    const files = [...photos.files].slice(0, 10);
+    const urls = [];
+    for (const f of files) urls.push(await AI.fileToJpegDataUrl(f));
+    return AI.transcribeImages(urls, (i, n) => ui2.set(`Reading photo ${i} of ${n}…`, 10 + Math.round(i / n * 25)));
+  }));
+  openSheet('Add your pattern',
+    h('p', { style: 'margin:0' }, 'The AI reads the whole pattern, asks which size you’re making, then writes out every part step by step.'),
+    h('div', { class: 'choices' },
+      h('label', { class: 'choice' }, h('div', {}, h('b', {}, 'PDF file'), h('small', {}, 'Works with scanned PDFs too')), pdf),
+      h('label', { class: 'choice' }, h('div', {}, h('b', {}, 'Photos or screenshots'), h('small', {}, 'Up to 10 pages, in order')), photos),
+      h('button', { class: 'choice', onclick: () => pasteStep(p) }, h('div', {}, h('b', {}, 'Paste the text'), h('small', {}, 'From a web page or an email')))));
+}
+
+function pasteStep(p) {
+  const ta = h('textarea', { class: 'notes', style: 'min-height:220px', placeholder: 'Paste the full pattern here…' });
+  openSheet('Paste the pattern', ta,
+    h('button', { class: 'btn primary wide', onclick: () => {
+      const text = ta.value.trim();
+      if (text.length < 80) { ta.focus(); return; }
+      readPattern(p, async () => text.slice(0, 24000));
+    } }, 'Read pattern'));
+}
+
+async function readPattern(p, getText) {
+  const prog = progressView('Reading your pattern');
+  try {
+    const text = await getText(prog);
+    if (!text || text.trim().length < 80) throw new Error('I couldn’t find any pattern text in that. Try photos of the pages instead.');
+    p.patternText = text; save();
+    prog.set('Looking at sizes and materials…', 45);
+    const meta = await AI.analysePattern(text);
+    if (meta.patternName && /^(new project|untitled)$/i.test(p.name)) p.name = meta.patternName;
+    lockSheet(false);
+    questionsStep(p, text, meta);
+  } catch (e) { wizardError(p, e.message); }
+}
+
+function questionsStep(p, text, meta) {
+  const answers = {};
+  const m = meta.materials || {};
+  const mats = [['Yarn', m.yarn], ['Needles', m.needles], ['Gauge', m.gauge]].filter(([, v]) => v);
+  openSheet(meta.patternName || 'Your pattern',
+    meta.description ? h('p', { style: 'margin:0' }, meta.description) : null,
+    mats.length ? h('dl', { class: 'kv' }, mats.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : null,
+    (meta.questions || []).map(q => {
+      if (q.type === 'choice' && q.options?.length) {
+        const opts = h('div', { class: 'row-btns' });
+        q.options.forEach(o => opts.append(h('button', { class: 'opt', onclick: e => {
+          opts.querySelectorAll('.opt').forEach(b => b.classList.remove('on'));
+          e.currentTarget.classList.add('on'); answers[q.id] = o;
+        } }, o)));
+        return h('div', { class: 'form' }, h('b', {}, q.question), opts);
+      }
+      const inp = h('input', { placeholder: 'Your answer' });
+      inp.addEventListener('input', () => { answers[q.id] = inp.value; });
+      return field(q.question, inp);
+    }),
+    h('button', { class: 'btn primary wide', onclick: () => buildGuide(p, text, answers) }, 'Write out my guide'));
+}
+
+async function buildGuide(p, text, answers) {
+  const prog = progressView('Writing your guide');
+  try {
+    prog.set('Mapping every part of the pattern…', 5);
+    const plan = await AI.planSections(text, answers);
+    p.guide = plan; p.guide.currentId = plan.sections[0].id; save();
+    const n = plan.sections.length;
+    let failed = 0;
+    for (let i = 0; i < n; i++) {
+      const s = plan.sections[i];
+      prog.set(`Part ${i + 1} of ${n}`, 5 + Math.round(i / n * 95), s.title);
+      try {
+        const r = await AI.sectionInstructions(text, plan.sections, i);
+        s.instructions = r.instructions; s.warnings = r.warnings;
+      } catch (e) { s.loadError = e.message; failed++; }
+      save();
+    }
+    if (['idea', 'planning', 'buying'].includes(p.status)) p.status = 'knitting';
+    if (/^(new project|untitled)$/i.test(p.name) && plan.patternName) p.name = plan.patternName;
+    state.activeId = p.id; p.updatedAt = now(); save();
+    lockSheet(false);
+    openSheet('Your guide is ready',
+      h('p', { style: 'margin:0' }, `${plan.patternName || p.name}${plan.sizeChosen ? `, ${plan.sizeChosen}` : ''}: ${n} parts.`),
+      failed ? h('div', { class: 'warning' }, `${failed} ${failed === 1 ? 'part' : 'parts'} didn’t load. Open them in Knitting and tap Try again.`) : null,
+      h('button', { class: 'btn primary wide', onclick: () => { closeSheet(); knit(p); } }, 'Start knitting'));
+    render();
+  } catch (e) { wizardError(p, e.message); }
+}
+
+async function refixGuide(p) {
+  const ok = await choose('Refresh the wording?', 'Every part is written out again from the pattern. Your row counts, notes and finished parts stay as they are.',
+    [{ label: 'Refresh wording', value: true, cls: 'primary' }, { label: 'Cancel', value: false }]);
+  if (!ok) return;
+  if (!AI.getKey()) { openSettings(); return; }
+  const prog = progressView('Refreshing your guide');
+  let text = p.patternText || '';
+  if (p.pdfId) {
+    const blob = await getBlob(p.pdfId).catch(() => null);
+    const fresh = blob ? await AI.pdfText(blob).catch(() => '') : '';
+    if (fresh.length > 200) { text = fresh; p.patternText = fresh; }
+  }
+  if (!text) { wizardError(p, 'No pattern text is saved for this project. Use Replace pattern instead.'); return; }
+  const secs = p.guide.sections;
+  let failed = 0;
+  for (let i = 0; i < secs.length; i++) {
+    prog.set(`Part ${i + 1} of ${secs.length}`, Math.round(i / secs.length * 100), secs[i].title);
+    try { const r = await AI.sectionInstructions(text, secs, i); secs[i].instructions = r.instructions; secs[i].warnings = r.warnings; delete secs[i].loadError; }
+    catch { failed++; }
+    save();
+  }
+  lockSheet(false); closeSheet(); render();
+  toast(failed ? `Refreshed, but ${failed} parts kept their old wording.` : 'Wording refreshed. Your progress is kept.');
+}
+
+// ── Glossary ────────────────────────────────────────────────────────────────
+function viewGlossary() {
+  setTop(h('h1', {}, 'Glossary'), gearBtn());
+  const list = h('div', { class: 'gl' });
+  const fill = q => {
+    q = q.toLowerCase().trim();
+    const items = q ? GLOSSARY.filter(t => [t.abbr, t.name, t.desc].some(x => x.toLowerCase().includes(q))) : GLOSSARY;
+    list.replaceChildren(...(items.length ? items.map(t => h('div', { class: 'gl-item' }, h('code', {}, t.abbr), h('div', {}, h('b', {}, t.name), h('p', {}, t.desc))))
+      : [h('p', { class: 'muted' }, 'No match. Try the Ask tab.')]));
+  };
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Search: k2tog, yarn over, short rows…', value: ui.q, autocomplete: 'off' });
+  search.addEventListener('input', () => { ui.q = search.value; fill(ui.q); });
+  fill(ui.q);
+  return h('div', { class: 'wrap' }, search, list);
+}
+
+// ── Ask ─────────────────────────────────────────────────────────────────────
+let chatBusy = false;
+function richText(text) {
+  const esc = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return esc.replace(/^#{1,4}\s*(.+)$/gm, '<strong>$1</strong>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+}
+
+function keySetup() {
+  const key = h('input', { type: 'password', placeholder: 'sk-or-v1-…', autocomplete: 'off' });
+  const model = h('select', {}, AI.MODELS.map(([v, l]) => h('option', { value: v, selected: AI.getModel() === v }, l)));
+  return h('div', { class: 'wrap' }, h('div', { class: 'card' }, h('h3', {}, 'Ask a knitting expert'),
+    h('p', { class: 'hint' }, 'Questions, pattern reading and step-by-step guides use AI through OpenRouter with your own key. It stays on this phone.'),
+    field('OpenRouter key', key), field('AI model', model),
+    h('button', { class: 'btn primary', onclick: () => {
+      if (!key.value.trim()) { key.focus(); return; }
+      AI.setKey(key.value.trim()); AI.setModel(model.value); render();
+    } }, 'Save key'),
+    h('p', { class: 'hint small' }, 'Get a key at ', h('a', { href: 'https://openrouter.ai/keys', target: '_blank', rel: 'noopener' }, 'openrouter.ai/keys'), '.')));
+}
+
+function viewAsk() {
+  setTop(h('h1', {}, 'Ask'), gearBtn());
+  if (!AI.getKey()) return keySetup();
+  if (ui.askProject === undefined) ui.askProject = state.activeId || '';
+  const p = project(ui.askProject);
+  if (!p) ui.askProject = '';
+  const history = p ? (p.chatHistory ||= []) : state.chat;
+  const section = p?.guide ? (p.guide.sections.find(s => s.id === ui.askSection) || currentSection(p)) : null;
+
+  const picker = h('select', { class: 'search', style: 'padding:10px 12px', 'aria-label': 'About' },
+    h('option', { value: '' }, 'General question'),
+    state.projects.map(x => h('option', { value: x.id, selected: x.id === ui.askProject }, `About: ${x.name}`)));
+  picker.addEventListener('change', () => { ui.askProject = picker.value; ui.askSection = null; render(); });
+
+  const input = h('textarea', { rows: 1, placeholder: 'Ask anything…' }, ui.draft);
+  input.addEventListener('input', () => { ui.draft = input.value; input.style.height = ''; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; });
+  const send = async text => {
+    text = (text ?? input.value).trim();
+    if (!text || chatBusy) return;
+    history.push({ role: 'user', content: text });
+    ui.draft = ''; chatBusy = true; save(); render();
+    try { history.push({ role: 'assistant', content: await AI.chat(AI.chatSystemPrompt(p, section), history.slice(-20)) }); }
+    catch (e) { history.push({ role: 'assistant', content: e.message }); }
+    if (history.length > 60) history.splice(0, history.length - 60);
+    chatBusy = false; save();
+    if (ui.tab === 'ask') render();
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); send(); } });
+
+  const ideas = section ? ['What could go wrong in this part?', 'Explain this step more simply', 'I think I made a mistake', 'How many stitches should I have?']
+    : p ? ['Is my yarn a good substitute?', 'How much yarn do I need?', 'Help me choose a size'] : ['What does k2tog mean?', 'How do I fix a dropped stitch?', 'How do I block a sweater?'];
+
+  const node = h('div', { class: 'ask wrap' }, picker,
+    section ? h('p', { class: 'hint muted small', style: 'margin:0' }, `Knows you’re on “${section.title}”`) : null,
+    h('div', { class: 'msgs' },
+      history.length ? history.map(m => h('div', { class: `msg ${m.role}`, svg: richText(m.content) }))
+        : h('div', { class: 'chips', style: 'flex-wrap:wrap' }, ideas.map(q => chip(q, false, () => send(q)))),
+      chatBusy ? h('div', { class: 'msg assistant typing' }, 'Thinking…') : null),
+    history.length ? h('button', { class: 'btn ghost small', style: 'align-self:center', onclick: async () => {
+      const ok = await choose('Clear this chat?', null, [{ label: 'Clear chat', value: true, cls: 'danger' }, { label: 'Cancel', value: false }]);
+      if (ok) { history.length = 0; save(); render(); }
+    } }, 'Clear chat') : null,
+    h('div', { class: 'composer' }, input, iconBtn('send', 'Send', () => send(), 'primary')));
+  requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; });
+  return node;
+}
+
+// ── Settings ────────────────────────────────────────────────────────────────
+function openSettings() {
+  const key = AI.getKey();
+  const keyInput = h('input', { type: 'password', placeholder: key ? `Saved, ends in ${key.slice(-4)}` : 'sk-or-v1-…', autocomplete: 'off' });
+  const model = h('select', {}, AI.MODELS.map(([v, l]) => h('option', { value: v, selected: AI.getModel() === v }, l)));
+  model.addEventListener('change', () => { AI.setModel(model.value); toast('Model saved'); });
+  const file = h('input', { type: 'file', accept: '.json,application/json,text/plain' });
+  const paste = h('textarea', { placeholder: 'Or paste backup text here (starts with { )', style: 'min-height:80px' });
+  const msg = h('p', { class: 'hint small', style: 'margin:0' });
+
+  const doImport = async text => {
+    try {
+      const incoming = await parseBackup(text);
+      const n = incoming.projects.length + incoming.wishlist.length;
+      let replace = false;
+      if (state.projects.length || state.wishlist.length) {
+        const c = await choose('Add or replace?', `The backup has ${incoming.projects.length} projects, ${incoming.wishlist.length} wishlist patterns and ${incoming.stash.length} stash yarns.`,
+          [{ label: 'Add to what’s here', value: 'add', cls: 'primary' }, { label: 'Replace everything', value: 'replace', cls: 'danger' }, { label: 'Cancel', value: null }]);
+        if (!c) return;
+        replace = c === 'replace';
+      }
+      mergeBackup(incoming, replace);
+      closeSheet(); ui.projectId = null; render();
+      toast(`Restored ${n} items`);
+    } catch { msg.textContent = 'That doesn’t look like a Knit Assistant backup.'; }
+  };
+  file.addEventListener('change', async () => { if (file.files[0]) doImport(await file.files[0].text()); });
+
+  openSheet('Settings',
+    h('div', { class: 'card' }, h('h3', {}, 'AI'),
+      field('OpenRouter key', keyInput),
+      h('div', { class: 'row-btns' },
+        h('button', { class: 'btn small primary', onclick: () => { if (keyInput.value.trim()) { AI.setKey(keyInput.value.trim()); toast('Key saved'); closeSheet(); render(); } } }, 'Save key'),
+        key ? dangerBtn('Remove key', () => { AI.setKey(''); closeSheet(); render(); }) : null),
+      field('Model', model)),
+    h('div', { class: 'card' }, h('h3', {}, 'Backup'),
+      h('p', { class: 'hint' }, 'Everything is saved on this phone. Export a backup now and then, and use it to move your projects to another device.'),
+      h('button', { class: 'btn', onclick: async () => {
+        const data = await exportBackup();
+        const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })), download: `knit-assistant-backup-${now().slice(0, 10)}.json` });
+        document.body.append(a); a.click(); a.remove();
+      } }, 'Export backup'),
+      h('label', { class: 'upload' }, 'Restore from a backup file', file),
+      paste,
+      h('button', { class: 'btn small', onclick: () => paste.value.trim() && doImport(paste.value.trim()) }, 'Restore pasted text'),
+      msg),
+    h('div', { class: 'card' }, h('h3', {}, 'App'),
+      h('button', { class: 'btn', onclick: async () => {
+        const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+        await reg?.update().catch(() => {});
+        location.reload();
+      } }, 'Get the latest version'),
+      h('p', { class: 'hint small' }, 'Knit Assistant 2.0')));
+}
+
+// ── Start ───────────────────────────────────────────────────────────────────
+navigator.storage?.persist?.().catch(() => {});
+migrateInlinePdfs().catch(() => {});
+render();

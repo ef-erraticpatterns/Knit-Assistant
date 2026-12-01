@@ -1,11 +1,12 @@
 {
   "name": "Knit Assistant",
   "short_name": "Knit",
-  "description": "Track your knitting projects, patterns, and row counts",
-  "start_url": "/",
+  "description": "Your knitting wishlist, projects, row counter and pattern guide",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#1a0f2e",
-  "theme_color": "#2d1b4e",
+  "background_color": "#f4f6fc",
+  "theme_color": "#f4f6fc",
   "orientation": "portrait",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
