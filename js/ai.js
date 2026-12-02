@@ -53,6 +53,46 @@ export function keyExpiryNote() {
 export const getModel = () => localStorage.getItem('orModel') || '';
 export const setModel = m => localStorage.setItem('orModel', m);
 
+// ── Costs ────────────────────────────────────────────────────────────────────
+// OpenRouter reports each request's cost in US dollars; keep a monthly tally per device.
+const USAGE = 'ka-ai-usage';
+const month = () => new Date().toISOString().slice(0, 7);
+function recordCost(usd) {
+  try {
+    const u = JSON.parse(localStorage.getItem(USAGE) || '{}');
+    u[month()] = (u[month()] || 0) + usd;
+    localStorage.setItem(USAGE, JSON.stringify(u));
+  } catch { /* the tally is only a convenience */ }
+}
+export function localUsage() {
+  let u = {};
+  try { u = JSON.parse(localStorage.getItem(USAGE) || '{}'); } catch { /* empty */ }
+  return { month: u[month()] || 0, total: Object.values(u).reduce((a, b) => a + b, 0) };
+}
+
+async function orGet(path) {
+  const r = await fetch(`https://openrouter.ai/api/v1/${path}`, { headers: { Authorization: `Bearer ${getKey()}` } });
+  if (!r.ok) throw new Error(`OpenRouter ${r.status}`);
+  return (await r.json()).data;
+}
+export const keyInfo = () => orGet('key');
+export const credits = () => orGet('credits');
+
+export async function usdToEur() {
+  const today = new Date().toISOString().slice(0, 10);
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem('ka-usd-eur')); } catch { /* none */ }
+  if (cached?.date === today) return { rate: cached.rate, approx: false };
+  for (const url of ['https://api.frankfurter.dev/v1/latest?base=USD&symbols=EUR', 'https://api.frankfurter.app/latest?from=USD&to=EUR']) {
+    try {
+      const r = await fetch(url);
+      const rate = (await r.json()).rates?.EUR;
+      if (rate) { localStorage.setItem('ka-usd-eur', JSON.stringify({ rate, date: today })); return { rate, approx: false }; }
+    } catch { /* try the next source */ }
+  }
+  return { rate: cached?.rate || 0.86, approx: true };
+}
+
 export async function request(messages, opts = {}) {
   if (!getKey()) throw new Error('Add your OpenRouter key in Settings first.');
   if (!getModel()) {
@@ -78,7 +118,7 @@ async function attempt(messages, { maxTokens, timeout = 90000, temperature } = {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const body = { model: getModel(), messages };
+    const body = { model: getModel(), messages, usage: { include: true } };
     if (maxTokens) body.max_tokens = maxTokens;
     if (temperature != null) body.temperature = temperature;
     const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -106,6 +146,7 @@ async function attempt(messages, { maxTokens, timeout = 90000, temperature } = {
       throw new Error(msg);
     }
     const d = await res.json();
+    if (typeof d.usage?.cost === 'number') recordCost(d.usage.cost);
     const text = d.choices?.[0]?.message?.content;
     if (!text) throw new Error('The AI sent back an empty answer. Try again.');
     return text;
