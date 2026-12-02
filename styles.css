@@ -2,7 +2,7 @@
   --bg: #f4f6fc; --surface: #ffffff; --sunk: #eceff8; --line: #dfe3ef;
   --ink: #141a2e; --muted: #5a6279;
   --blue: #3d5fd0; --blue-ink: #ffffff; --blue-soft: #e3e9fb;
-  --rose: #d6457a; --rose-soft: #fbe4ed;
+  --rose: #d6457a; --rose-soft: #fbe4ed; --rose-ink: #ffffff;
   --good: #2f7a4a; --good-soft: #e1f1e6; --warn: #8a5a0a; --warn-soft: #f8ecd2; --bad: #b3261e; --bad-soft: #fbe3e1;
   --radius: 16px;
   --display: "Familjen Grotesk", ui-sans-serif, system-ui, sans-serif;
@@ -14,7 +14,7 @@
     --bg: #11141f; --surface: #1a1e2c; --sunk: #222740; --line: #2e344e;
     --ink: #e8ebf5; --muted: #a2a9c0;
     --blue: #8ea6f2; --blue-ink: #11141f; --blue-soft: #25305a;
-    --rose: #f08bb0; --rose-soft: #43233a;
+    --rose: #f08bb0; --rose-soft: #43233a; --rose-ink: #2a0f1d;
     --good: #8fd3a6; --good-soft: #1c3226; --warn: #e8be6e; --warn-soft: #3a2f1a; --bad: #f2a29b; --bad-soft: #42201e;
     color-scheme: dark;
   }
@@ -293,3 +293,43 @@ dialog#sheet.full .sheet-in { max-height: 100dvh; height: 100%; padding-top: cal
 .ov-step.done .ov-text span { color: var(--muted); }
 .ov-text { border: 0; background: none; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 4px; font-size: 15px; line-height: 1.4; }
 .ov-text code { font: 600 14px var(--body); color: var(--blue); }
+/* Knitting screen: the current step leads, the counter sits at the thumb */
+.knit { gap: 14px; }
+.part-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+.part-head h2 { margin: 0; font: 700 21px/1.2 var(--display); }
+.part-of { font: 600 13px var(--body); color: var(--muted); }
+.part-desc { margin: -8px 0 0; color: var(--muted); font-size: 14px; }
+.step { background: var(--surface); border-radius: 22px; padding: 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 0 0 2px var(--blue), 0 10px 28px -18px rgba(20, 30, 80, .5); touch-action: pan-y; }
+.step-top { display: flex; justify-content: space-between; gap: 8px; font: 700 14px var(--body); color: var(--blue); }
+.step-summary { margin: 0; font: 500 17px/1.45 var(--body); color: var(--ink); }
+.step-label { display: block; font: 600 13px var(--body); color: var(--muted); margin-bottom: 4px; }
+.step-pattern { background: var(--blue-soft); border-radius: 14px; padding: 12px 14px; }
+.step-pattern p { margin: 0; font: 700 21px/1.4 var(--body); overflow-wrap: anywhere; }
+.moves { display: flex; flex-direction: column; gap: 8px; }
+.move { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; }
+.move-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.move-head b { font: 800 17px var(--body); }
+.move-head span { color: var(--muted); font-size: 14px; }
+.move-head .kind { font: 700 12px var(--body); color: var(--muted); background: var(--sunk); border-radius: 6px; padding: 2px 7px; }
+.move-head .k-increase { color: var(--good); background: var(--good-soft); }
+.move-head .k-decrease { color: var(--rose); background: var(--rose-soft); }
+.move p { margin: 2px 0 0; font-size: 15px; color: var(--ink); }
+.step .stepnav .btn { padding: 14px; font-size: 16px; }
+.next-up { margin: -4px 4px 0; font-size: 15px; color: var(--muted); }
+.next-up b { color: var(--ink); }
+.tools { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.tools::-webkit-scrollbar { display: none; }
+.tool { flex: none; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--sunk); font: 600 15px var(--body); color: var(--ink); }
+.tool.on { background: var(--ink); color: var(--bg); }
+.counterbar { position: sticky; bottom: 8px; z-index: 5; display: grid; grid-template-columns: 64px 1fr 1.25fr; gap: 10px; align-items: stretch; background: var(--rose-soft); border-radius: 22px; padding: 10px; box-shadow: 0 10px 24px -12px rgba(20, 30, 80, .45); margin-top: 4px; }
+.counterbar button { border: 0; border-radius: 16px; font: 700 26px var(--body); touch-action: manipulation; }
+.cb-minus { background: var(--surface); color: var(--ink); }
+.cb-plus { background: var(--rose); color: var(--rose-ink); }
+.counterbar button:active { transform: scale(.97); }
+.cb-mid { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 2px; min-width: 0; }
+.cb-lab { font: 600 12px var(--body); color: var(--rose); }
+.cb-num { font: 700 36px/1 var(--display); font-variant-numeric: tabular-nums; }
+.cb-num small { font-size: 18px; color: var(--muted); }
+.cb-mid .bar { width: 100%; height: 4px; background: rgba(255, 255, 255, .6); }
+.cb-mid .bar i { background: var(--rose); }
+body[data-tab="knitting"] .cfb-btn { display: none !important; }
