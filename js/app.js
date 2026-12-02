@@ -885,7 +885,17 @@ function guided(p, awake) {
   const unit = s.progress?.label || 'rows';
   const hasTarget = s.progress?.type !== 'none' && Number(s.progress?.target) > 0;
   s.counters ||= [];
-  const instrBox = h('div', {}, instrCard(p, s));
+
+  const instrBox = h('div', {});
+  const nextBox = h('div', {});
+  const move = d => {
+    const n = (s.instructions || []).length;
+    if (!n) return;
+    s.currentStep = Math.max(0, Math.min(n - 1, (s.currentStep || 0) + d));
+    save(); refresh();
+  };
+  const refresh = () => { instrBox.replaceChildren(instrCard(p, s, move)); nextBox.replaceChildren(nextPreview(p, s)); };
+  refresh();
 
   const strip = h('div', { class: 'strip' }, secs.map((x, i) => h('button', {
     class: `${x === s ? 'on' : ''} ${x.isComplete ? 'done' : ''}`,
@@ -893,49 +903,82 @@ function guided(p, awake) {
   }, x.isComplete ? '✓' : null, `${i + 1}. ${x.title}`)));
   requestAnimationFrame(() => strip.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' }));
 
-  const counter = bigCounter({
+  const counter = counterBar({
     label: `${unit[0].toUpperCase()}${unit.slice(1)} done`,
     get: () => s.currentProgress || 0, set: v => { s.currentProgress = v; },
     target: hasTarget ? Number(s.progress.target) : null,
     onChange: (v, d) => {
-      autoStep(s); save();
-      instrBox.replaceChildren(instrCard(p, s));
+      autoStep(s); save(); refresh();
       if (d > 0 && hasTarget && v >= Number(s.progress.target) && !s.isComplete) finishedPart(p, s);
     },
   });
-  const moveStep = d => {
-    const n = (s.instructions || []).length;
-    if (!n) return;
-    s.currentStep = Math.max(0, Math.min(n - 1, (s.currentStep || 0) + d));
-    save(); instrBox.replaceChildren(instrCard(p, s));
-  };
-  knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => moveStep(1), prev: () => moveStep(-1) };
+  knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => move(1), prev: () => move(-1) };
 
-  return h('div', { class: 'wrap' },
+  const tool = (label, onclick, on) => h('button', { class: `tool${on ? ' on' : ''}`, onclick }, label);
+  const noteCount = (s.notes || []).length;
+
+  return h('div', { class: 'wrap knit' },
     strip,
-    h('button', { class: 'btn small', style: 'align-self:flex-start', onclick: () => overview(p) }, 'Overview of all steps'),
-    h('div', {},
-      h('div', { class: 'title-row' }, h('h2', { style: 'margin:0;font:700 24px/1.15 var(--display)' }, s.title),
-        h('span', { class: 'pill' }, `Part ${idx + 1} of ${secs.length}`)),
-      s.description ? h('p', { class: 'muted', style: 'margin:4px 0 0' }, s.description) : null,
-      s.endStitchCount ? h('p', { class: 'small', style: 'margin:4px 0 0' }, 'Ends with ', h('b', {}, s.endStitchCount)) : null),
-    s.isComplete ? h('div', { class: 'note v-safe' }, h('span', { class: 'nl' }, 'Done'), h('p', {}, 'You finished this part.')) : null,
-    counter,
-    h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s)),
-      h('button', { class: 'btn ghost', onclick: () => counterForm(s.counters, s) }, '+ Add a counter')),
-    (s.warnings || []).map(w => h('div', { class: 'warning' }, w)),
+    h('div', { class: 'part-head' },
+      h('div', {}, h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}`), h('h2', {}, s.title)),
+      s.isComplete ? h('span', { class: 'pill s-done' }, 'Done') : null),
+    s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, s.description || '',
+      s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, s.endStitchCount), '.'] : null) : null,
+    (s.warnings || []).map(w => h('div', { class: 'warning' }, h('b', {}, 'Watch out: '), w)),
     instrBox,
-    hasPattern(p) ? h('button', { class: 'btn', onclick: () => viewPattern(p) }, 'View the original pattern') : null,
-    notesBlock(p, s),
+    nextBox,
+    h('div', { class: 'tools' },
+      tool('Overview', () => overview(p)),
+      hasPattern(p) ? tool('Pattern', () => viewPattern(p)) : null,
+      tool(noteCount ? `Notes (${noteCount})` : 'Notes', () => { ui.notesOpen = !ui.notesOpen; render(); }, ui.notesOpen),
+      tool('Ask', () => { ui.askProject = p.id; ui.askSection = s.id; ui.draft = `I'm on “${s.title}”. `; go('ask'); }),
+      SR ? tool(voice.on ? 'Listening' : 'Voice', () => (voice.on ? stopVoice() : startVoice()), voice.on) : null),
+    voice.on ? h('p', { class: 'hint small', style: 'margin:0' }, 'Say “next” or “weiter” for a row, “back” or “zurück” to undo, “next step”, or “stop”.') : null,
+    ui.notesOpen ? notesBlock(p, s) : null,
+    s.counters.length ? h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s))) : null,
     h('div', { class: 'row-btns' },
-      h('button', { class: 'btn', onclick: () => { ui.askProject = p.id; ui.askSection = s.id; ui.draft = `I'm on “${s.title}”. `; go('ask'); } }, 'Ask about this part'),
-      h('button', { class: `btn ${s.isComplete ? '' : 'primary'}`, onclick: () => {
+      h('button', { class: 'btn ghost small', onclick: () => counterForm(s.counters, s) }, '+ Extra counter'),
+      h('button', { class: `btn small ${s.isComplete ? '' : 'primary'}`, style: 'margin-left:auto', onclick: () => {
         s.isComplete = !s.isComplete;
         if (s.isComplete) { const next = secs.slice(idx + 1).find(x => !x.isComplete); if (next) g.currentId = next.id; }
         save(); render();
       } }, s.isComplete ? 'Mark not done' : 'Mark part done')),
-    handsFreeCard(),
-    awake);
+    awake,
+    counter);
+}
+
+// Slim counter that stays at the bottom of the screen, where the thumb is.
+function counterBar({ label, get, set, target, onChange }) {
+  const num = h('b', { class: 'cb-num', 'aria-live': 'polite' });
+  const fill = h('i');
+  const paint = () => {
+    num.replaceChildren(String(get()), target ? h('small', {}, ` / ${target}`) : '');
+    fill.style.width = target ? `${Math.min(100, Math.round(get() / target * 100))}%` : '0';
+  };
+  const change = d => {
+    const v = Math.max(0, Math.min(target || Infinity, get() + d));
+    if (v === get()) return;
+    set(v); save(); paint();
+    num.classList.remove('bump'); void num.offsetWidth; num.classList.add('bump');
+    navigator.vibrate?.(8);
+    onChange?.(v, d);
+  };
+  paint();
+  const el = h('div', { class: 'counterbar' },
+    h('button', { class: 'cb-minus', 'aria-label': 'Undo one', onclick: e => { e.currentTarget.blur(); change(-1); } }, '−'),
+    h('div', { class: 'cb-mid' }, h('span', { class: 'cb-lab' }, label), num, target ? h('div', { class: 'bar' }, fill) : null),
+    h('button', { class: 'cb-plus', 'aria-label': 'Add one', onclick: e => { e.currentTarget.blur(); change(1); } }, '+1'));
+  el.change = change;
+  return el;
+}
+
+function nextPreview(p, s) {
+  const list = s.instructions || [];
+  const i = Math.min(s.currentStep || 0, Math.max(0, list.length - 1));
+  const nxt = list[i + 1];
+  if (nxt) return h('p', { class: 'next-up' }, h('b', {}, 'Next: '), nxt.original || nxt.highlight || nxt.plain);
+  const secs = p.guide.sections, after = secs[secs.indexOf(s) + 1];
+  return after ? h('p', { class: 'next-up' }, h('b', {}, 'Next part: '), after.title) : null;
 }
 
 async function finishedPart(p, s) {
@@ -1076,35 +1119,71 @@ document.addEventListener('keydown', e => {
   else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'MediaTrackPrevious'].includes(e.key)) { e.preventDefault(); knitControls.dec(); }
 });
 
-function termSheet(a) {
-  const g = GLOSSARY.find(t => t.abbr.toLowerCase() === String(a.abbr).toLowerCase());
-  openSheet(a.abbr, h('p', { style: 'margin:0;font-size:17px' }, a.meaning || g?.desc || ''),
-    g && g.desc !== a.meaning ? h('p', { class: 'muted', style: 'margin:0' }, `${g.name}: ${g.desc}`) : null);
+
+// Special moves worth explaining; plain knit and purl are left out.
+const BASIC_MOVE = /^(k|p|k\d+|p\d+|st|sts|rs|ws|rep|knit|purl|k to end|p to end|tog|beg|rem|alt|cont|patt|foll|approx|as set|work even|rnd|rev|lh|rh|mc|cc)$/i;
+const NOT_A_MOVE = /^(gauge|swatch|block|frog|tink|dk|worsted|lace|bulky|fingering|aran|yardage|skein|hank|wpi|garter|stockinette|ribbing|seed st|moss st|\* \.\.\. \*|\[ \])$/i;
+const MOVE_KIND = [
+  [/^kfbf$/i, 'Increase', '+2 sts'],
+  [/^(m1|m1l|m1r|m1p|m1lp|m1rp|kfb|pfb|yo|inc)$/i, 'Increase', '+1 st'],
+  [/^(k3tog|sssk|sk2p|cdd|p3tog)$/i, 'Decrease', '−2 sts'],
+  [/^(k2tog|ssk|ssp|p2tog|p2tog tbl|k2tog tbl|dec|skp)$/i, 'Decrease', '−1 st'],
+];
+const escRe = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function movesIn(it) {
+  const text = `${it.original || ''} ${it.highlight || ''}`;
+  const found = new Map();
+  for (const a of it.abbreviations || []) if (a?.abbr) found.set(a.abbr.trim().toLowerCase(), { abbr: a.abbr.trim(), meaning: a.meaning });
+  // Fill gaps from the glossary when the AI didn't list a move that the pattern line uses.
+  for (const g of GLOSSARY) {
+    const k = g.abbr.toLowerCase();
+    if (found.has(k) || BASIC_MOVE.test(g.abbr) || NOT_A_MOVE.test(g.abbr)) continue;
+    if (new RegExp(`(?<![\\p{L}\\d])${escRe(g.abbr)}(?![\\p{L}\\d])`, 'iu').test(text)) found.set(k, { abbr: g.abbr, meaning: g.desc });
+  }
+  return [...found.values()].filter(m => !BASIC_MOVE.test(m.abbr) && !NOT_A_MOVE.test(m.abbr)).map(m => {
+    const kind = MOVE_KIND.find(([re]) => re.test(m.abbr));
+    const g = GLOSSARY.find(x => x.abbr.toLowerCase() === m.abbr.toLowerCase());
+    return { ...m, name: g && g.name.toLowerCase() !== m.abbr.toLowerCase() ? g.name : '', kind: kind?.[1] || 'Technique', delta: kind?.[2] || '', meaning: m.meaning || g?.desc || '' };
+  });
 }
 
-function instrCard(p, s) {
+function instrCard(p, s, move) {
   const list = s.instructions || [];
-  if (s._loading) return h('div', { class: 'card' }, h('div', { class: 'spinner' }), h('p', { class: 'hint', style: 'text-align:center' }, 'Writing out this part…'));
-  if (!list.length) return h('div', { class: 'card' },
-    h('p', { class: 'hint' }, s.loadError ? `The instructions for this part didn’t load: ${s.loadError}` : 'The instructions for this part didn’t load.'),
+  if (s._loading) return h('div', { class: 'step' }, h('div', { class: 'spinner' }), h('p', { class: 'hint', style: 'text-align:center' }, 'Writing out this part…'));
+  if (!list.length) return h('div', { class: 'step' },
+    h('p', { style: 'margin:0' }, s.loadError ? `The instructions for this part didn’t load: ${s.loadError}` : 'The instructions for this part didn’t load.'),
     h('button', { class: 'btn primary', onclick: () => retrySection(p, s) }, 'Try again'));
   const i = Math.min(s.currentStep || 0, list.length - 1);
   const it = list[i];
   const unit = s.progress?.label || 'rows';
-  const go = d => { s.currentStep = Math.max(0, Math.min(list.length - 1, i + d)); save(); render(); };
-  return h('div', { class: 'instr' },
-    h('div', { class: 'lab' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
+  const pat = it.original || it.highlight || '';
+  const moves = movesIn(it);
+  const card = h('div', { class: 'step' },
+    h('div', { class: 'step-top' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
       s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
-    it.highlight ? h('code', {}, it.highlight) : null,
-    h('p', {}, it.plain || it.original),
+    it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, it.plain) : null,
+    pat ? h('div', { class: 'step-pattern' }, h('span', { class: 'step-label' }, 'Pattern says'), h('p', {}, pat)) : null,
     it.stitchCount ? h('div', { class: 'count' }, 'Count check: you should have ', h('b', {}, it.stitchCount)) : null,
-    it.original && it.original !== it.plain ? h('details', {}, h('summary', { class: 'small muted' }, 'Pattern wording'), h('p', { class: 'orig' }, it.original)) : null,
-    it.abbreviations?.length ? h('div', { class: 'terms' }, it.abbreviations.map(a => h('button', { class: 'term', onclick: () => termSheet(a) }, a.abbr))) : null,
+    moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'Moves in this step'),
+      moves.map(m => h('div', { class: 'move' },
+        h('div', { class: 'move-head' }, h('b', {}, m.abbr), m.name ? h('span', {}, m.name) : null,
+          h('span', { class: `kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind} ${m.delta}` : m.kind)),
+        m.meaning ? h('p', {}, m.meaning) : null))) : null,
     list.length > 1 ? h('div', { class: 'stepnav' },
-      h('button', { class: 'btn small', disabled: i === 0, onclick: () => go(-1) }, 'Previous step'),
-      h('button', { class: 'btn small primary', disabled: i === list.length - 1, onclick: () => go(1) }, 'Next step')) : null);
+      h('button', { class: 'btn', disabled: i === 0, onclick: () => move(-1) }, '‹ Previous'),
+      h('button', { class: 'btn primary', disabled: i === list.length - 1, onclick: () => move(1) }, 'Next step ›')) : null);
+  // Swipe the card sideways to change step.
+  let x0 = null, y0 = 0;
+  card.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  card.addEventListener('touchend', e => {
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) move(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  return card;
 }
-
 
 const VERDICT = { safe: 'Fine to keep', caution: 'Your call', avoid: 'Better to fix' };
 function notesBlock(p, s) {
