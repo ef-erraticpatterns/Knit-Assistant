@@ -113,13 +113,15 @@ export async function request(messages, opts = {}) {
   }
 }
 
-async function attempt(messages, { maxTokens, timeout = 90000, temperature } = {}) {
+async function attempt(messages, { maxTokens, timeout = 90000, temperature, json } = {}) {
   const key = getKey();
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
     const body = { model: getModel(), messages, usage: { include: true } };
     if (maxTokens) body.max_tokens = maxTokens;
+    // Structured answers don't need long hidden "thinking", which also eats into max_tokens.
+    if (json) body.reasoning = { effort: 'low' };
     if (temperature != null) body.temperature = temperature;
     const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST', signal: ctrl.signal,
@@ -148,6 +150,7 @@ async function attempt(messages, { maxTokens, timeout = 90000, temperature } = {
     const d = await res.json();
     if (typeof d.usage?.cost === 'number') recordCost(d.usage.cost);
     const text = d.choices?.[0]?.message?.content;
+    if (json && d.choices?.[0]?.finish_reason === 'length') throw new Error('The AI’s answer was cut off before it finished.');
     if (!text) throw new Error('The AI sent back an empty answer. Try again.');
     return text;
   } catch (e) {
@@ -157,7 +160,7 @@ async function attempt(messages, { maxTokens, timeout = 90000, temperature } = {
 }
 
 const ask = (user, system, maxTokens) =>
-  request([{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens, temperature: 0.1 });
+  request([{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens, temperature: 0.1, json: true });
 
 export function parseJson(raw) {
   if (!raw) return null;
@@ -225,7 +228,7 @@ export async function transcribeImages(dataUrls, onPage) {
         { type: 'text', text: 'This is a page of a knitting pattern. Transcribe ALL the text exactly as written, including row-by-row instructions, size numbers in brackets, abbreviations and notes. If there is a chart, describe it row by row. Output only the transcription.' },
         { type: 'image_url', image_url: { url: dataUrls[i] } },
       ],
-    }], { maxTokens: 4000, timeout: 120000 });
+    }], { maxTokens: 8000, timeout: 120000 });
     text += part + '\n\n';
   }
   return text.trim().slice(0, 24000);
@@ -341,10 +344,11 @@ Omit "highlight" only if the instruction has no specific stitch pattern notation
 Full pattern text:
 ${text.slice(0, 24000)}`,
     'You are an expert knitting guide creator writing for beginners. You follow section boundaries exactly and never duplicate setup steps from earlier sections. Return ONLY valid JSON.',
-    4000
+    16000
   );
   const result = parseJson(raw);
-  if (!result?.instructions?.length) throw new Error('No instructions came back for this section.');
+  if (!result) throw new Error('The AI’s answer couldn’t be read.');
+  if (!result.instructions?.length) throw new Error('No instructions came back for this section.');
   return { instructions: result.instructions, warnings: result.warnings || [], endStitchCount: result.endStitchCount || '' };
 }
 
