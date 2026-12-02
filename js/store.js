@@ -175,9 +175,14 @@ export async function storePhoto(file, max = 1400, id = 'img-' + uid()) {
 }
 
 // ── Backup ──────────────────────────────────────────────────────────────────
+// Everything stored outside localStorage: photos, pattern PDFs and pattern page photos.
 function imageIds(s) {
   const ids = new Set();
-  s.projects.forEach(p => { if (p.cover?.id) ids.add(p.cover.id); });
+  s.projects.forEach(p => {
+    if (p.cover?.id) ids.add(p.cover.id);
+    if (p.pdfId) ids.add(p.pdfId);
+    (p.patternPages || []).forEach(id => ids.add(id));
+  });
   s.wishlist.forEach(w => { if (w.image?.id) ids.add(w.image.id); });
   return [...ids];
 }
