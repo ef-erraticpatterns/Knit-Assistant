@@ -897,11 +897,12 @@ function guided(p, awake) {
   const refresh = () => { instrBox.replaceChildren(instrCard(p, s, move)); nextBox.replaceChildren(nextPreview(p, s)); };
   refresh();
 
-  const strip = h('div', { class: 'strip' }, secs.map((x, i) => h('button', {
-    class: `${x === s ? 'on' : ''} ${x.isComplete ? 'done' : ''}`,
+  // One thin segment per part: filled when done, accent for the part you're on.
+  const parts = h('div', { class: 'parts', 'aria-label': 'Parts of the pattern' }, secs.map((x, i) => h('button', {
+    class: `seg-part${x === s ? ' on' : ''}${x.isComplete ? ' done' : ''}`,
+    'aria-label': `Part ${i + 1}: ${x.title}${x.isComplete ? ', done' : ''}`, title: x.title,
     onclick: () => { g.currentId = x.id; save(); render(); },
-  }, x.isComplete ? '✓' : null, `${i + 1}. ${x.title}`)));
-  requestAnimationFrame(() => strip.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' }));
+  })));
 
   const counter = counterBar({
     label: `${unit[0].toUpperCase()}${unit.slice(1)} done`,
@@ -918,13 +919,12 @@ function guided(p, awake) {
   const noteCount = (s.notes || []).length;
 
   return h('div', { class: 'wrap knit' },
-    strip,
+    parts,
     h('div', { class: 'part-head' },
-      h('div', {}, h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}`), h('h2', {}, s.title)),
-      s.isComplete ? h('span', { class: 'pill s-done' }, 'Done') : null),
+      h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`), h('h2', {}, s.title)),
     s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, s.description || '',
       s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, s.endStitchCount), '.'] : null) : null,
-    (s.warnings || []).map(w => h('div', { class: 'warning' }, h('b', {}, 'Watch out: '), w)),
+    (s.warnings || []).map(w => h('p', { class: 'watch' }, w)),
     instrBox,
     nextBox,
     h('div', { class: 'tools' },
@@ -937,8 +937,8 @@ function guided(p, awake) {
     ui.notesOpen ? notesBlock(p, s) : null,
     s.counters.length ? h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s))) : null,
     h('div', { class: 'row-btns' },
-      h('button', { class: 'btn ghost small', onclick: () => counterForm(s.counters, s) }, '+ Extra counter'),
-      h('button', { class: `btn small ${s.isComplete ? '' : 'primary'}`, style: 'margin-left:auto', onclick: () => {
+      h('button', { class: 'tool', onclick: () => counterForm(s.counters, s) }, '+ Extra counter'),
+      h('button', { class: 'nav-btn', style: 'margin-left:auto;padding:10px 14px', onclick: () => {
         s.isComplete = !s.isComplete;
         if (s.isComplete) { const next = secs.slice(idx + 1).find(x => !x.isComplete); if (next) g.currentId = next.id; }
         save(); render();
@@ -1163,16 +1163,16 @@ function instrCard(p, s, move) {
     h('div', { class: 'step-top' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
       s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
     it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, it.plain) : null,
-    pat ? h('div', { class: 'step-pattern' }, h('span', { class: 'step-label' }, 'Pattern says'), h('p', {}, pat)) : null,
-    it.stitchCount ? h('div', { class: 'count' }, 'Count check: you should have ', h('b', {}, it.stitchCount)) : null,
-    moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'Moves in this step'),
+    pat ? h('div', { class: 'step-pattern' }, h('span', { class: 'step-label' }, 'Pattern'), h('p', {}, pat)) : null,
+    it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, it.stitchCount)) : null,
+    moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'How to work the moves'),
       moves.map(m => h('div', { class: 'move' },
-        h('div', { class: 'move-head' }, h('b', {}, m.abbr), m.name ? h('span', {}, m.name) : null,
-          h('span', { class: `kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind} ${m.delta}` : m.kind)),
+        h('div', { class: 'move-head' }, h('b', {}, m.abbr), m.name ? h('span', { class: 'move-name' }, m.name) : null,
+          h('span', { class: `move-kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind.toLowerCase()} ${m.delta}` : m.kind.toLowerCase())),
         m.meaning ? h('p', {}, m.meaning) : null))) : null,
     list.length > 1 ? h('div', { class: 'stepnav' },
-      h('button', { class: 'btn', disabled: i === 0, onclick: () => move(-1) }, '‹ Previous'),
-      h('button', { class: 'btn primary', disabled: i === list.length - 1, onclick: () => move(1) }, 'Next step ›')) : null);
+      h('button', { class: 'nav-btn', disabled: i === 0, onclick: () => move(-1) }, '← Previous'),
+      h('button', { class: 'nav-btn primary', disabled: i === list.length - 1, onclick: () => move(1) }, 'Next step →')) : null);
   // Swipe the card sideways to change step.
   let x0 = null, y0 = 0;
   card.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
