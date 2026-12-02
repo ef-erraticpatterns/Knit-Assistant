@@ -549,6 +549,7 @@ function patternCard(p) {
         t || s.isComplete ? h('div', { class: 'bar' }, h('i', { class: s.isComplete ? 'done' : '', style: `width:${pct}%` })) : null);
     })),
     h('div', { class: 'row-btns' },
+      h('button', { class: 'btn small', onclick: () => overview(p) }, 'Overview'),
       hasPattern(p) ? h('button', { class: 'btn small', onclick: () => viewPattern(p) }, 'View pattern') : null,
       h('button', { class: 'btn small', onclick: () => refixGuide(p) }, 'Refresh wording'),
       dangerBtn('Replace pattern', () => { p.guide = null; save(); render(); openWizard(p); }, 'btn small')));
@@ -802,6 +803,72 @@ function countersOnly(p, awake) {
     h('button', { class: 'btn ghost', onclick: () => openProject(p.id) }, 'Project details'));
 }
 
+// ── Overview of every step ──────────────────────────────────────────────────
+// Your place in the pattern is the first step not yet done. Ticking a step also ticks
+// everything before it, so you can skip quickly through what you've already knitted.
+const stepsOf = s => (s.instructions?.length ? s.instructions : [{ plain: s.description || s.title }]);
+const targetOf = s => (s.progress?.type !== 'none' && Number(s.progress?.target) > 0 ? Number(s.progress.target) : 0);
+
+function position(p) {
+  const secs = p.guide.sections;
+  const j = secs.findIndex(s => !s.isComplete);
+  if (j === -1) return { j: secs.length, k: 0 };
+  return { j, k: Math.min(secs[j].currentStep || 0, stepsOf(secs[j]).length - 1) };
+}
+
+function setPosition(p, j, k) {
+  const g = p.guide, secs = g.sections;
+  if (j < secs.length && k >= stepsOf(secs[j]).length) { j++; k = 0; }
+  secs.forEach((s, i) => {
+    const t = targetOf(s);
+    if (i < j) { s.isComplete = true; s.currentStep = stepsOf(s).length - 1; if (t) s.currentProgress = t; }
+    else if (i === j) {
+      s.isComplete = false; s.currentStep = k;
+      const m = (s.instructions?.[k]?.highlight || s.instructions?.[k]?.original || '').match(ROW_RE);
+      if (m && (!t || Number(m[1]) - 1 <= t)) s.currentProgress = Number(m[1]) - 1;
+    } else { s.isComplete = false; s.currentStep = 0; }
+  });
+  g.currentId = (secs[j] || secs[secs.length - 1]).id;
+  p.updatedAt = now(); save();
+}
+
+function overview(p) {
+  const secs = p.guide.sections;
+  const opened = new Set();
+  const list = h('div', { class: 'ov' });
+  const paint = () => {
+    const pos = position(p);
+    list.replaceChildren();
+    secs.forEach((s, j) => {
+      const steps = stepsOf(s);
+      const open = j === pos.j || opened.has(s.id);
+      const doneCount = j < pos.j ? steps.length : j === pos.j ? pos.k : 0;
+      list.append(h('button', { class: `ov-head ${j < pos.j ? 'done' : ''} ${j === pos.j ? 'now' : ''}`, 'aria-expanded': String(open),
+        onclick: () => { if (opened.has(s.id)) opened.delete(s.id); else opened.add(s.id); paint(); } },
+      h('span', { class: 'ov-dot' }), h('span', { class: 'ov-title' }, `${j + 1}. ${s.title}`), h('em', {}, `${doneCount}/${steps.length}`)));
+      if (!open) return;
+      steps.forEach((it, k) => {
+        const done = j < pos.j || (j === pos.j && k < pos.k);
+        const here = j === pos.j && k === pos.k;
+        const cb = h('input', { type: 'checkbox', checked: done, 'aria-label': `Step ${k + 1} of ${s.title} done` });
+        cb.addEventListener('change', () => { setPosition(p, j, done ? k : k + 1); paint(); });
+        list.append(h('div', { class: `ov-step ${done ? 'done' : ''} ${here ? 'here' : ''}` }, cb,
+          h('button', { class: 'ov-text', onclick: () => { p.guide.currentId = s.id; s.currentStep = k; save(); closeSheet(); knit(p); } },
+            it.highlight ? h('code', {}, it.highlight) : null, h('span', {}, it.plain || it.original || ''),
+            here ? h('span', { class: 'tag', style: 'align-self:flex-start' }, 'You’re here') : null)));
+      });
+    });
+    if (pos.j >= secs.length) list.append(h('div', { class: 'note v-safe' }, h('p', {}, 'Every step is done.')));
+    requestAnimationFrame(() => list.querySelector('.here')?.scrollIntoView({ block: 'center' }));
+  };
+  openSheet('Overview',
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Tick a step to mark it and everything before it as done. Tap a step’s text to jump to it.'),
+    list);
+  sheetEl.classList.add('full');
+  sheetClose = () => { if (ui.tab === 'knitting' || ui.projectId) render(); };
+  paint();
+}
+
 const ROW_RE = /\b(?:rows?|rnds?|rounds?)\s*(\d+)(?:\s*(?:-|–|to|and)\s*(\d+))?/i;
 // When the row being worked matches a "Row N" instruction, jump to it.
 function autoStep(s) {
@@ -846,6 +913,7 @@ function guided(p, awake) {
 
   return h('div', { class: 'wrap' },
     strip,
+    h('button', { class: 'btn small', style: 'align-self:flex-start', onclick: () => overview(p) }, 'Overview of all steps'),
     h('div', {},
       h('div', { class: 'title-row' }, h('h2', { style: 'margin:0;font:700 24px/1.15 var(--display)' }, s.title),
         h('span', { class: 'pill' }, `Part ${idx + 1} of ${secs.length}`)),
@@ -858,7 +926,6 @@ function guided(p, awake) {
     (s.warnings || []).map(w => h('div', { class: 'warning' }, w)),
     instrBox,
     hasPattern(p) ? h('button', { class: 'btn', onclick: () => viewPattern(p) }, 'View the original pattern') : null,
-    allSteps(p, s),
     notesBlock(p, s),
     h('div', { class: 'row-btns' },
       h('button', { class: 'btn', onclick: () => { ui.askProject = p.id; ui.askSection = s.id; ui.draft = `I'm on “${s.title}”. `; go('ask'); } }, 'Ask about this part'),
@@ -1038,15 +1105,6 @@ function instrCard(p, s) {
       h('button', { class: 'btn small primary', disabled: i === list.length - 1, onclick: () => go(1) }, 'Next step')) : null);
 }
 
-function allSteps(p, s) {
-  const list = s.instructions || [];
-  if (list.length < 2) return null;
-  const cur = Math.min(s.currentStep || 0, list.length - 1);
-  return h('details', { class: 'all-steps' }, h('summary', {}, `All ${list.length} steps in this part`),
-    h('ol', { class: 'steps-list' }, list.map((it, i) => h('li', {}, h('button', {
-      class: i === cur ? 'on' : '', onclick: () => { s.currentStep = i; save(); render(); },
-    }, it.highlight ? h('code', {}, it.highlight) : null, it.plain)))));
-}
 
 const VERDICT = { safe: 'Fine to keep', caution: 'Your call', avoid: 'Better to fix' };
 function notesBlock(p, s) {

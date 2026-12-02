@@ -279,3 +279,17 @@ dialog#sheet.full .sheet-in { max-height: 100dvh; height: 100%; padding-top: cal
 .mini-prevs { display: flex; gap: 8px; overflow-x: auto; }
 .mini-prevs:empty { display: none; }
 .mini-prev { width: 84px; height: 84px; flex: none; object-fit: cover; border-radius: 10px; background: var(--sunk); }
+.ov { display: flex; flex-direction: column; gap: 4px; }
+.ov-head { display: grid; grid-template-columns: 16px 1fr auto; gap: 10px; align-items: center; border: 0; background: var(--sunk); border-radius: 12px; padding: 12px; text-align: left; font-weight: 700; margin-top: 6px; }
+.ov-head em { font-style: normal; font-weight: 600; color: var(--muted); font-size: 14px; }
+.ov-head.now { background: var(--blue-soft); }
+.ov-head.done .ov-title { color: var(--muted); }
+.ov-dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); background: var(--surface); }
+.ov-head.done .ov-dot { background: var(--good); border-color: var(--good); }
+.ov-head.now .ov-dot { border-color: var(--blue); }
+.ov-step { display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: start; padding: 10px 4px 10px 8px; border-radius: 12px; }
+.ov-step input { width: 26px; height: 26px; margin: 2px 0 0; accent-color: var(--good); }
+.ov-step.here { background: var(--rose-soft); box-shadow: inset 3px 0 0 var(--rose); }
+.ov-step.done .ov-text span { color: var(--muted); }
+.ov-text { border: 0; background: none; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 4px; font-size: 15px; line-height: 1.4; }
+.ov-text code { font: 600 14px var(--body); color: var(--blue); }
