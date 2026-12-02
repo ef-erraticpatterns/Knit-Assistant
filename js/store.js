@@ -2,6 +2,9 @@
 const KEY = 'knit-assistant-v2';
 const OLD_KEY = 'knit-assistant-v1';
 
+// Projects and wishlist patterns can have several photos; the first is the cover.
+export const photosOf = x => (x?.photos?.length ? x.photos : [x?.cover || x?.image].filter(r => r?.id || r?.url));
+
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 export const STATUSES = [['idea', 'Idea'], ['planning', 'Planning'], ['buying', 'Buying'], ['knitting', 'Knitting'], ['done', 'Done']];
 
@@ -179,11 +182,11 @@ export async function storePhoto(file, max = 1400, id = 'img-' + uid()) {
 function imageIds(s) {
   const ids = new Set();
   s.projects.forEach(p => {
-    if (p.cover?.id) ids.add(p.cover.id);
+    photosOf(p).forEach(r => { if (r.id) ids.add(r.id); });
     if (p.pdfId) ids.add(p.pdfId);
     (p.patternPages || []).forEach(id => ids.add(id));
   });
-  s.wishlist.forEach(w => { if (w.image?.id) ids.add(w.image.id); });
+  s.wishlist.forEach(w => photosOf(w).forEach(r => { if (r.id) ids.add(r.id); }));
   return [...ids];
 }
 

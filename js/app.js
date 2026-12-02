@@ -1,6 +1,6 @@
 import {
   state, save, uid, STATUSES, project, putBlob, getBlob, delBlob, blobUrl, storePhoto,
-  migrateInlinePdfs, exportBackup, parseBackup, mergeBackup, setQuotaHandler, setSavedHandler,
+  migrateInlinePdfs, exportBackup, parseBackup, mergeBackup, setQuotaHandler, setSavedHandler, photosOf,
 } from './store.js';
 import * as AI from './ai.js';
 import { GLOSSARY } from './glossary.js';
@@ -110,9 +110,30 @@ function pic(ref, { palette, seed, ratio = 1.25, cls = '', alt = '' } = {}) {
 
 function imageInUse(ref) {
   if (!ref?.id) return false;
-  return state.projects.some(p => p.cover?.id === ref.id) || state.wishlist.some(w => w.image?.id === ref.id);
+  const has = x => photosOf(x).some(r => r.id === ref.id);
+  return state.projects.some(has) || state.wishlist.some(has);
 }
 function dropImage(ref) { if (ref?.id && !imageInUse(ref)) delBlob(ref.id); }
+function setPhotos(x, list, key) { x.photos = list; x[key] = list[0] || null; }
+const photoCount = x => (photosOf(x).length > 1 ? h('span', { class: 'count-badge' }, `${photosOf(x).length} photos`) : null);
+
+// Swipeable photos with dots; tapping one opens them full screen.
+function gallery(refs, { palette, seed, title, ratio = 0.75 } = {}) {
+  if (refs.length <= 1) return tapPics(refs, 0, { palette, seed, ratio, alt: title }, title);
+  const track = h('div', { class: 'gallery' }, refs.map((r, i) => h('div', { class: 'slide' }, tapPics(refs, i, { alt: `${title} ${i + 1}` }, title))));
+  const dots = h('div', { class: 'dots' }, refs.map((_, i) => h('i', { class: i ? '' : 'on' })));
+  const go = d => {
+    const i = Math.max(0, Math.min(refs.length - 1, Math.round(track.scrollLeft / track.clientWidth) + d));
+    track.scrollTo({ left: i * track.clientWidth, behavior: 'smooth' });
+  };
+  track.addEventListener('scroll', () => {
+    const i = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+    dots.querySelectorAll('i').forEach((d, j) => d.classList.toggle('on', j === i));
+  }, { passive: true });
+  return h('div', { class: 'gallery-wrap' }, track, dots,
+    h('button', { class: 'gal-btn prev', 'aria-label': 'Previous photo', onclick: () => go(-1) }, '‹'),
+    h('button', { class: 'gal-btn next', 'aria-label': 'Next photo', onclick: () => go(1) }, '›'));
+}
 
 // ── Sheet (bottom drawer) ───────────────────────────────────────────────────
 const sheetEl = document.getElementById('sheet');
@@ -201,8 +222,8 @@ function viewWishlist() {
       chip(`All ${items.length}`, ui.wfilter === 'all', () => { ui.wfilter = 'all'; render(); }),
       kinds.map(k => chip(k, ui.wfilter === k, () => { ui.wfilter = k; render(); }))) : null,
     h('div', { class: 'board' }, list.map(w => h('button', { class: 'pin', onclick: () => wishDetail(w.id) },
-      pic(w.image, { palette: w.palette, seed: w.title, alt: w.title }),
-      h('div', { class: 'pb' },
+      pic(photosOf(w)[0], { palette: w.palette, seed: w.title, alt: w.title }),
+      h('div', { class: 'pb' }, photoCount(w),
         w.projectId && project(w.projectId) ? h('span', { class: 'tag', style: 'align-self:flex-start' }, 'In projects') : null,
         h('b', {}, w.title), w.designer ? h('small', {}, w.designer) : null)))));
 }
@@ -212,7 +233,7 @@ function wishDetail(id) {
   if (!w) return;
   const linked = w.projectId && project(w.projectId);
   openSheet(w.title,
-    w.image ? tapPic(w.image, { cls: 'sheet-img', palette: w.palette, seed: w.title, alt: w.title }, w.title) : null,
+    photosOf(w).length ? gallery(photosOf(w), { palette: w.palette, seed: w.title, title: w.title }) : null,
     w.designer || w.kind ? h('div', { class: 'meta' }, w.designer, w.kind ? h('span', { class: 'tag' }, w.kind) : null) : null,
     w.note ? h('p', { style: 'margin:0;white-space:pre-wrap' }, w.note) : null,
     h('div', { class: 'row-btns' },
@@ -222,16 +243,17 @@ function wishDetail(id) {
         : h('button', { class: 'btn primary', onclick: () => startProject(w) }, 'Start as project')),
     h('div', { class: 'row-btns' },
       h('button', { class: 'btn small', onclick: () => wishForm(w) }, 'Edit'),
+      h('button', { class: 'btn small', onclick: () => photosSheet(w, 'image', w.title, () => wishDetail(w.id)) }, 'Photos'),
       dangerBtn('Remove from wishlist', () => {
         state.wishlist = state.wishlist.filter(x => x.id !== w.id);
-        dropImage(w.image); save(); closeSheet(); render();
+        photosOf(w).forEach(dropImage); save(); closeSheet(); render();
       })));
 }
 
 function startProject(w) {
   const p = {
     id: uid(), name: w.title, designer: w.designer || '', url: w.url || '', notes: w.note || '',
-    cover: w.image || null, palette: w.palette || [], kind: w.kind || '', status: 'idea',
+    photos: photosOf(w).slice(), cover: photosOf(w)[0] || null, palette: w.palette || [], kind: w.kind || '', status: 'idea',
     counters: [], shopping: [], createdAt: now(), updatedAt: now(),
   };
   state.projects.unshift(p);
@@ -280,22 +302,25 @@ async function keepImage(url) {
   } catch { return { url }; }
 }
 
-function showPhoto(ref, title) {
-  openSheet(title || 'Photo', pic(ref, { cls: 'full-photo', alt: title || '' }));
+function showPhotos(refs, start, title) {
+  const track = h('div', { class: 'gallery full-gallery' }, refs.map(r => h('div', { class: 'slide' }, pic(r, { alt: title || '' }))));
+  openSheet(title || 'Photos', track, refs.length > 1 ? h('p', { class: 'hint small muted', style: 'margin:0;text-align:center' }, 'Swipe to see the other photos') : null);
   sheetEl.classList.add('full');
+  requestAnimationFrame(() => { track.scrollLeft = start * track.clientWidth; });
 }
-// A picture that opens full size when tapped.
-function tapPic(ref, opts, title) {
-  const el = pic(ref, opts);
-  if (el.tagName === 'IMG') { el.style.cursor = 'zoom-in'; el.addEventListener('click', () => showPhoto(ref, title)); }
+// A picture that opens the whole set full size when tapped.
+function tapPics(refs, i, opts, title) {
+  const el = pic(refs[i], opts);
+  if (el.tagName === 'IMG') { el.style.cursor = 'zoom-in'; el.addEventListener('click', () => showPhotos(refs, i, title)); }
   return el;
 }
 
 // Safari often copies a web picture as its address rather than the picture itself,
 // so every route here accepts either and loads the picture from the address.
-function photoPicker(initial, onPick) {
-  const prevWrap = h('div', {}, initial ? pic(initial, { cls: 'preview' }) : null);
-  const show = f => { onPick(f); prevWrap.replaceChildren(h('img', { class: 'preview', src: URL.createObjectURL(f), alt: '' })); };
+function photoPicker(initial, onPick, { multiple = false } = {}) {
+  const prevWrap = h('div', { class: multiple ? 'mini-prevs' : '' }, initial ? pic(initial, { cls: 'preview' }) : null);
+  const put = el => (multiple ? prevWrap.append(el) : prevWrap.replaceChildren(el));
+  const show = f => { onPick(f); put(h('img', { class: multiple ? 'mini-prev' : 'preview', src: URL.createObjectURL(f), alt: '' })); };
   const fromUrl = async url => {
     try {
       const r = await fetchWithin(url, 15000);
@@ -303,20 +328,20 @@ function photoPicker(initial, onPick) {
       if (r.ok && b.type.startsWith('image/')) { show(new File([b], 'pasted', { type: b.type })); return; }
     } catch { /* the site doesn't allow downloading; show it from the web instead */ }
     onPick({ url });
-    prevWrap.replaceChildren(pic({ url }, { cls: 'preview' }));
+    put(pic({ url }, { cls: multiple ? 'mini-prev' : 'preview' }));
   };
   const urlIn = t => (t || '').split(/\s+/).find(x => safeUrl(x));
   const notPicture = () => toast('That wasn’t a picture. In Safari, press and hold the picture, tap Copy, then try again.');
 
-  const input = h('input', { type: 'file', accept: 'image/*' });
-  input.addEventListener('change', () => { if (input.files[0]) show(input.files[0]); });
-  const upload = h('label', { class: 'upload' }, icon('camera'), initial ? 'Change photo' : 'Choose a photo or screenshot', input);
+  const input = h('input', { type: 'file', accept: 'image/*', multiple });
+  input.addEventListener('change', () => { [...input.files].slice(0, multiple ? 20 : 1).forEach(show); input.value = ''; });
+  const upload = h('label', { class: 'upload' }, icon('camera'), multiple ? 'Add photos or screenshots' : initial ? 'Change photo' : 'Choose a photo or screenshot', input);
   upload.addEventListener('dragover', e => e.preventDefault());
   upload.addEventListener('drop', e => {
     e.preventDefault();
-    const f = [...(e.dataTransfer?.files || [])].find(x => x.type.startsWith('image/'));
+    const files = [...(e.dataTransfer?.files || [])].filter(x => x.type.startsWith('image/'));
     const u = urlIn(e.dataTransfer?.getData('text/uri-list')) || urlIn(e.dataTransfer?.getData('text/plain'));
-    if (f) show(f); else if (u) fromUrl(u);
+    if (files.length) files.slice(0, multiple ? 20 : 1).forEach(show); else if (u) fromUrl(u);
   });
 
   const placeholder = 'Or press and hold here, then tap Paste';
@@ -355,25 +380,44 @@ function photoPicker(initial, onPick) {
 // A picked picture is a file, or a web address when the site won't let us download it.
 const storePicked = x => (x instanceof Blob ? storePhoto(x) : keepImage(x.url));
 
-function coverForm(p) {
-  let file = null;
-  const ph = photoPicker(p.cover, f => { file = f; });
-  openSheet('Project photo', ph.el, h('button', { class: 'btn primary wide', onclick: async () => {
-    if (!file) { closeSheet(); return; }
-    try { const old = p.cover; p.cover = await storePicked(file); p.updatedAt = now(); save(); dropImage(old); closeSheet(); render(); }
+// Add, remove and reorder photos; the first one is the cover.
+function photosSheet(x, key, title, after) {
+  const list = photosOf(x).slice();
+  const added = [];
+  let saved = false;
+  const grid = h('div', { class: 'thumbs' });
+  const paint = () => grid.replaceChildren(...list.map((r, i) => h('div', { class: 'thumb' },
+    pic(r, { cls: 'thumb-img', ratio: 1, palette: x.palette, seed: title }),
+    i === 0 ? h('span', { class: 'tag', style: 'align-self:center' }, 'Cover')
+      : h('button', { class: 'btn small', onclick: () => { list.unshift(...list.splice(i, 1)); paint(); } }, 'Make cover'),
+    h('button', { class: 'btn small danger', onclick: () => { list.splice(i, 1); paint(); } }, 'Remove'))),
+    list.length ? null : h('p', { class: 'hint muted', style: 'margin:0' }, 'No photos yet.'));
+  const picker = photoPicker(null, async f => {
+    try { const ref = await storePicked(f); added.push(ref); list.push(ref); paint(); }
     catch { toast('Couldn’t save that photo. Try a smaller one.'); }
-  } }, 'Save photo'));
+  }, { multiple: true });
+  picker.prevWrap.hidden = true;
+  openSheet(`Photos: ${title}`, grid, picker.el, h('button', { class: 'btn primary wide', onclick: () => {
+    const gone = photosOf(x).filter(r => !list.includes(r));
+    setPhotos(x, list, key); x.updatedAt = now(); saved = true; save();
+    gone.forEach(dropImage);
+    closeSheet(); render(); after?.();
+  } }, 'Save'));
+  sheetClose = () => { if (!saved) added.forEach(dropImage); };
+  paint();
 }
 
 function wishForm(w) {
-  let image = w?.image || null, file = null;
+  const picked = [];
+  let fetchedUrl = null;
   const url = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://www.ravelry.com/patterns/library/…', value: w?.url || '' });
   const title = h('input', { placeholder: 'Norma Sweater', value: w?.title || '' });
   const designer = h('input', { placeholder: 'My Favourite Things', value: w?.designer || '' });
   const kind = h('select', {}, h('option', { value: '' }, 'Choose…'), KINDS.map(k => h('option', { value: k, selected: w?.kind === k }, k)));
   const note = h('textarea', { placeholder: 'What you like about it, yarn ideas, who it’s for' }, w?.note || '');
   const msg = h('p', { class: 'hint small muted', style: 'margin:0' });
-  const photo = photoPicker(image, f => { file = f; });
+  const photo = photoPicker(null, f => picked.push(f), { multiple: true });
+  const have = photosOf(w).length;
   const fetchBtn = h('button', { class: 'btn small', type: 'button' }, 'Get details');
   fetchBtn.addEventListener('click', async () => {
     if (!safeUrl(url.value.trim())) { msg.textContent = 'Paste a link starting with https:// first.'; return; }
@@ -382,7 +426,7 @@ function wishForm(w) {
       const d = await linkPreview(url.value.trim());
       if (d.title && !title.value) title.value = d.title;
       if (d.designer && !designer.value) designer.value = d.designer;
-      if (d.image && !file) { image = { url: d.image }; photo.prevWrap.replaceChildren(pic(image, { cls: 'preview' })); }
+      if (d.image && !have && !fetchedUrl) { fetchedUrl = d.image; photo.prevWrap.prepend(pic({ url: d.image }, { cls: 'mini-prev' })); }
       msg.textContent = d.image ? 'Found it. Check the details below.' : 'Found the name but no picture. Add a screenshot instead.';
     } catch { msg.textContent = 'That site didn’t share its details. Fill them in and add a screenshot.'; }
     fetchBtn.disabled = false;
@@ -393,11 +437,10 @@ function wishForm(w) {
     if (url.value.trim() && !safeUrl(url.value.trim())) { msg.textContent = 'The link should start with https://'; return; }
     saveBtn.disabled = true;
     try {
-      const old = w?.image;
-      if (file) image = await storePicked(file);
-      else if (image?.url && image.url !== old?.url) image = await keepImage(image.url);
-      if (old?.id && old.id !== image?.id) setTimeout(() => dropImage(old));
-      const data = { title: title.value.trim(), url: url.value.trim(), designer: designer.value.trim(), kind: kind.value, note: note.value.trim(), image };
+      const photos = photosOf(w).slice();
+      if (fetchedUrl) photos.unshift(await keepImage(fetchedUrl));
+      for (const f of picked) photos.push(await storePicked(f));
+      const data = { title: title.value.trim(), url: url.value.trim(), designer: designer.value.trim(), kind: kind.value, note: note.value.trim(), photos, image: photos[0] || null };
       if (w) Object.assign(w, data);
       else state.wishlist.unshift({ id: uid(), createdAt: now(), palette: [], ...data });
       save(); closeSheet(); render();
@@ -406,7 +449,9 @@ function wishForm(w) {
   openSheet(w ? 'Edit pattern' : 'Save a pattern',
     h('div', { class: 'form' },
       h('div', { class: 'field-row' }, field('Link', url), fetchBtn), msg,
-      field('Name', title), field('Designer', designer), field('Type', kind), field('Notes', note), photo.el, saveBtn));
+      field('Name', title), field('Designer', designer), field('Type', kind), field('Notes', note),
+      have ? h('p', { class: 'hint small muted', style: 'margin:0' }, `It has ${have} ${have === 1 ? 'photo' : 'photos'}. Add more here, or tap Photos on the pattern to remove or reorder them.`) : null,
+      photo.el, saveBtn));
 }
 
 // ── Projects ────────────────────────────────────────────────────────────────
@@ -439,8 +484,8 @@ function viewProjects() {
     h('div', { class: 'board' }, list.map(p => {
       const total = p.guide?.sections?.length || 0;
       return h('button', { class: 'pcard', onclick: () => openProject(p.id) },
-        pic(p.cover, { palette: p.palette, seed: p.name, cls: 'cover', alt: p.name }),
-        h('div', { class: 'pb' }, h('b', {}, p.name), h('div', {}, statusPill(p.status)),
+        pic(photosOf(p)[0], { palette: p.palette, seed: p.name, cls: 'cover', alt: p.name }),
+        h('div', { class: 'pb' }, photoCount(p), h('b', {}, p.name), h('div', {}, statusPill(p.status)),
           total ? h('div', { class: 'bar' }, h('i', { class: guideDone(p) === total ? 'done' : '', style: `width:${Math.round(guideDone(p) / total * 100)}%` })) : null));
     })));
 }
@@ -462,8 +507,8 @@ function viewProject(p) {
       ? h('button', { class: 'btn primary wide', onclick: () => knit(p) }, 'Open row counter') : null;
 
   return h('div', { class: 'wrap' },
-    h('div', { class: 'hero' }, tapPic(p.cover, { palette: p.palette, seed: p.name, ratio: 0.75, alt: p.name }, p.name),
-      iconBtn('camera', 'Change photo', () => coverForm(p), 'photo-btn')),
+    h('div', { class: 'hero' }, gallery(photosOf(p), { palette: p.palette, seed: p.name, title: p.name }),
+      iconBtn('camera', 'Photos', () => photosSheet(p, 'cover', p.name), 'photo-btn')),
     h('div', { class: 'title-row' }, h('h2', {}, p.name), status),
     (p.designer || safeUrl(p.url)) ? h('div', { class: 'meta' }, p.designer || null,
       safeUrl(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, 'Pattern page') : null) : null,
@@ -479,7 +524,7 @@ function viewProject(p) {
       state.projects = state.projects.filter(x => x.id !== p.id);
       state.wishlist.forEach(w => { if (w.projectId === p.id) delete w.projectId; });
       if (state.activeId === p.id) state.activeId = null;
-      dropImage(p.cover); if (p.pdfId) delBlob(p.pdfId);
+      photosOf(p).forEach(dropImage); if (p.pdfId) delBlob(p.pdfId);
       save(); ui.projectId = null; render();
     }));
 }
@@ -584,14 +629,14 @@ function notesCard(p) {
 }
 
 function projectForm(p) {
-  let file = null;
   const name = h('input', { placeholder: 'Klein Cardigan', value: p?.name || '' });
   const designer = h('input', { placeholder: 'Mochiknits', value: p?.designer || '' });
   const url = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://…', value: p?.url || '' });
   const sizes = h('input', { placeholder: 'Size 4, 6 cm ease', value: p?.sizes || '' });
   const yarn = h('input', { placeholder: 'DROPS Brushed Alpaca Silk', value: p?.pick?.yarn || '' });
   const status = h('select', {}, STATUSES.map(([k, l]) => h('option', { value: k, selected: (p?.status || 'planning') === k }, l)));
-  const photo = p ? null : photoPicker(null, f => { file = f; });
+  const picked = [];
+  const photo = p ? null : photoPicker(null, f => picked.push(f), { multiple: true });
   const msg = h('p', { class: 'hint small muted', style: 'margin:0' });
   const saveBtn = h('button', { class: 'btn primary wide' }, p ? 'Save changes' : 'Create project');
   saveBtn.addEventListener('click', async () => {
@@ -606,7 +651,8 @@ function projectForm(p) {
     }
     const np = { id: uid(), ...data, counters: [], shopping: [], palette: [], createdAt: now(), cover: null };
     if (yarn.value.trim()) np.pick = { yarn: yarn.value.trim() };
-    try { if (file) np.cover = await storePicked(file); } catch { toast('The photo couldn’t be saved, but the project was.'); }
+    try { const photos = []; for (const f of picked) photos.push(await storePicked(f)); setPhotos(np, photos, 'cover'); }
+    catch { toast('A photo couldn’t be saved, but the project was.'); }
     state.projects.unshift(np); save(); closeSheet(); openProject(np.id);
   });
   openSheet(p ? 'Edit project' : 'New project', h('div', { class: 'form' },
@@ -665,7 +711,7 @@ document.addEventListener('visibilitychange', () => {
 function pickProject() {
   const list = [...state.projects].sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9));
   const rows = list.map(p => h('button', { class: 'skein', onclick: () => { state.activeId = p.id; save(); closeSheet(); render(); } },
-    pic(p.cover, { palette: p.palette, seed: p.name, cls: 'ball', ratio: 1 }),
+    pic(photosOf(p)[0], { palette: p.palette, seed: p.name, cls: 'ball', ratio: 1 }),
     h('div', {}, h('b', {}, p.name), h('small', {}, statusLabel(p.status)))));
   return rows.length ? h('div', { class: 'skeins' }, rows) : empty('No projects yet', 'Create a project first, then come back here to count rows.',
     h('button', { class: 'btn primary', onclick: () => go('projects') }, 'Go to projects'));
