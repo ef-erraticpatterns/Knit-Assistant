@@ -212,7 +212,7 @@ function wishDetail(id) {
   if (!w) return;
   const linked = w.projectId && project(w.projectId);
   openSheet(w.title,
-    w.image ? pic(w.image, { cls: 'sheet-img', palette: w.palette, seed: w.title, alt: w.title }) : null,
+    w.image ? tapPic(w.image, { cls: 'sheet-img', palette: w.palette, seed: w.title, alt: w.title }, w.title) : null,
     w.designer || w.kind ? h('div', { class: 'meta' }, w.designer, w.kind ? h('span', { class: 'tag' }, w.kind) : null) : null,
     w.note ? h('p', { style: 'margin:0;white-space:pre-wrap' }, w.note) : null,
     h('div', { class: 'row-btns' },
@@ -239,30 +239,91 @@ function startProject(w) {
   save(); closeSheet(); openProject(p.id);
 }
 
-async function linkPreview(url) {
+async function fetchWithin(url, ms, opts = {}) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15000);
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ctrl.signal }); } finally { clearTimeout(t); }
+}
+function splitTitle(title, designer) {
+  const m = title.match(/^(.*?) pattern by (.+?)(?:\s+[-–|].*)?$/i);
+  return m ? { title: m[1].trim(), designer: (designer || m[2]).trim() } : { title: title.trim(), designer: (designer || '').trim() };
+}
+
+// Two free page-reading services; pattern sites often block one of them.
+async function linkPreview(url) {
+  let found = { title: '', designer: '', image: null };
   try {
-    const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(url), { signal: ctrl.signal });
-    const j = await r.json();
-    if (j.status !== 'success') throw new Error('no preview');
-    let title = j.data.title || '', designer = j.data.author || '';
-    const m = title.match(/^(.*?) pattern by (.+?)(?:\s+[-–|].*)?$/i);
-    if (m) { title = m[1]; designer = designer || m[2]; }
-    return { title: title.trim(), designer: designer.trim(), image: safeUrl(j.data.image?.url) || null };
-  } finally { clearTimeout(t); }
+    const j = await (await fetchWithin('https://api.microlink.io/?url=' + encodeURIComponent(url), 15000)).json();
+    if (j.status === 'success') found = { ...splitTitle(j.data.title || '', j.data.author), image: safeUrl(j.data.image?.url) || null };
+  } catch { /* try the next service */ }
+  if (found.image && found.title) return found;
+  try {
+    const text = await (await fetchWithin('https://r.jina.ai/' + url, 20000, { headers: { 'X-Return-Format': 'markdown' } })).text();
+    const title = text.match(/^Title:\s*(.+)$/m)?.[1] || '';
+    const imgs = [...text.matchAll(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g)].map(m => m[1])
+      .filter(u => /\.(jpe?g|png|webp)(\?|$)/i.test(u) && !/avatar|logo|icon|sprite|badge/i.test(u));
+    const image = imgs.find(u => /ravelrycache|uploads|photos/i.test(u)) || imgs[0] || null;
+    const t = splitTitle(title, '');
+    found = { title: found.title || t.title, designer: found.designer || t.designer, image: found.image || safeUrl(image) || null };
+  } catch { /* nothing more to try */ }
+  if (!found.title && !found.image) throw new Error('no preview');
+  return found;
+}
+
+// Keep a copy of a web picture on the device when the site allows it, so it survives offline and syncs.
+async function keepImage(url) {
+  try {
+    const r = await fetchWithin(url, 15000);
+    const b = await r.blob();
+    if (!r.ok || !b.type.startsWith('image/')) throw new Error('not an image');
+    return await storePhoto(new File([b], 'web', { type: b.type }));
+  } catch { return { url }; }
+}
+
+function showPhoto(ref, title) {
+  openSheet(title || 'Photo', pic(ref, { cls: 'full-photo', alt: title || '' }));
+  sheetEl.classList.add('full');
+}
+// A picture that opens full size when tapped.
+function tapPic(ref, opts, title) {
+  const el = pic(ref, opts);
+  if (el.tagName === 'IMG') { el.style.cursor = 'zoom-in'; el.addEventListener('click', () => showPhoto(ref, title)); }
+  return el;
 }
 
 function photoPicker(initial, onPick) {
   const prevWrap = h('div', {}, initial ? pic(initial, { cls: 'preview' }) : null);
+  const show = f => { onPick(f); prevWrap.replaceChildren(h('img', { class: 'preview', src: URL.createObjectURL(f), alt: '' })); };
   const input = h('input', { type: 'file', accept: 'image/*' });
-  input.addEventListener('change', () => {
-    const f = input.files[0];
-    if (!f) return;
-    onPick(f);
-    prevWrap.replaceChildren(h('img', { class: 'preview', src: URL.createObjectURL(f), alt: '' }));
+  input.addEventListener('change', () => { if (input.files[0]) show(input.files[0]); });
+  const upload = h('label', { class: 'upload' }, icon('camera'), initial ? 'Change photo' : 'Choose a photo or screenshot', input);
+  upload.addEventListener('dragover', e => e.preventDefault());
+  upload.addEventListener('drop', e => {
+    e.preventDefault();
+    const f = [...(e.dataTransfer?.files || [])].find(x => x.type.startsWith('image/'));
+    if (f) show(f);
   });
-  return { el: h('div', { class: 'form' }, prevWrap, h('label', { class: 'upload' }, icon('camera'), initial ? 'Change photo' : 'Add a photo or screenshot', input)), prevWrap };
+  const paste = navigator.clipboard?.read ? h('button', { class: 'btn small', type: 'button', onclick: async () => {
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith('image/'));
+        if (type) { show(new File([await item.getType(type)], 'pasted', { type })); return; }
+      }
+      toast('There’s no picture to paste. In Safari, press and hold the picture, tap Copy, then try again.');
+    } catch { toast('Couldn’t paste. In Safari, press and hold the picture, tap Copy, then try again.'); }
+  } }, 'Paste a copied picture') : null;
+  return { el: h('div', { class: 'form' }, prevWrap, upload, paste,
+    h('p', { class: 'hint small muted', style: 'margin:0' }, 'You can also drag a picture here from Safari next to the app.')), prevWrap, show };
+}
+
+function coverForm(p) {
+  let file = null;
+  const ph = photoPicker(p.cover, f => { file = f; });
+  openSheet('Project photo', ph.el, h('button', { class: 'btn primary wide', onclick: async () => {
+    if (!file) { closeSheet(); return; }
+    try { const old = p.cover; p.cover = await storePhoto(file); p.updatedAt = now(); save(); dropImage(old); closeSheet(); render(); }
+    catch { toast('Couldn’t save that photo. Try a smaller one.'); }
+  } }, 'Save photo'));
 }
 
 function wishForm(w) {
@@ -293,7 +354,10 @@ function wishForm(w) {
     if (url.value.trim() && !safeUrl(url.value.trim())) { msg.textContent = 'The link should start with https://'; return; }
     saveBtn.disabled = true;
     try {
-      if (file) { const old = w?.image; image = await storePhoto(file); if (old && old.id !== image.id) setTimeout(() => dropImage(old)); }
+      const old = w?.image;
+      if (file) image = await storePhoto(file);
+      else if (image?.url && image.url !== old?.url) image = await keepImage(image.url);
+      if (old?.id && old.id !== image?.id) setTimeout(() => dropImage(old));
       const data = { title: title.value.trim(), url: url.value.trim(), designer: designer.value.trim(), kind: kind.value, note: note.value.trim(), image };
       if (w) Object.assign(w, data);
       else state.wishlist.unshift({ id: uid(), createdAt: now(), palette: [], ...data });
@@ -333,7 +397,7 @@ function viewProjects() {
     h('div', { class: 'chips' },
       chip(`All ${state.projects.length}`, ui.pfilter === 'all', () => { ui.pfilter = 'all'; render(); }),
       STATUSES.filter(([k]) => counts[k]).map(([k, l]) => chip(`${l} ${counts[k]}`, ui.pfilter === k, () => { ui.pfilter = k; render(); }))),
-    h('div', { class: 'grid' }, list.map(p => {
+    h('div', { class: 'board' }, list.map(p => {
       const total = p.guide?.sections?.length || 0;
       return h('button', { class: 'pcard', onclick: () => openProject(p.id) },
         pic(p.cover, { palette: p.palette, seed: p.name, cls: 'cover', alt: p.name }),
@@ -348,13 +412,6 @@ function viewProject(p) {
   const g = p.guide;
   const sec = g ? currentSection(p) : null;
 
-  const photoInput = h('input', { type: 'file', accept: 'image/*', style: 'position:absolute;inset:0;opacity:0;width:100%' });
-  photoInput.addEventListener('change', async () => {
-    const f = photoInput.files[0]; if (!f) return;
-    try { const old = p.cover; p.cover = await storePhoto(f); p.updatedAt = now(); save(); dropImage(old); render(); }
-    catch { toast('Couldn’t save that photo. Try a smaller one.'); }
-  });
-
   const status = h('select', { class: `status s-${p.status}`, 'aria-label': 'Status' },
     STATUSES.map(([k, l]) => h('option', { value: k, selected: p.status === k }, l)));
   status.addEventListener('change', () => { p.status = status.value; p.updatedAt = now(); save(); render(); });
@@ -366,8 +423,8 @@ function viewProject(p) {
       ? h('button', { class: 'btn primary wide', onclick: () => knit(p) }, 'Open row counter') : null;
 
   return h('div', { class: 'wrap' },
-    h('div', { class: 'hero' }, pic(p.cover, { palette: p.palette, seed: p.name, ratio: 0.75, alt: p.name }),
-      h('label', { class: 'icon-btn photo-btn', 'aria-label': 'Change photo', title: 'Change photo', style: 'position:absolute' }, icon('camera'), photoInput)),
+    h('div', { class: 'hero' }, tapPic(p.cover, { palette: p.palette, seed: p.name, ratio: 0.75, alt: p.name }, p.name),
+      iconBtn('camera', 'Change photo', () => coverForm(p), 'photo-btn')),
     h('div', { class: 'title-row' }, h('h2', {}, p.name), status),
     (p.designer || safeUrl(p.url)) ? h('div', { class: 'meta' }, p.designer || null,
       safeUrl(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, 'Pattern page') : null) : null,
@@ -1269,6 +1326,7 @@ function openSettings() {
         key ? dangerBtn('Remove key', () => { AI.setKey(''); closeSheet(); render(); }) : null),
       field('Key expires on (if you set an end date)', expiry),
       field('Model', model.sel), model.note),
+    usageCard(),
     h('div', { class: 'card' }, h('h3', {}, 'Backup'),
       h('p', { class: 'hint' }, 'Everything is saved on this phone. Export a backup now and then, and use it to move your projects to another device.'),
       h('button', { class: 'btn', onclick: async () => {
@@ -1287,6 +1345,31 @@ function openSettings() {
         location.reload();
       } }, 'Get the latest version'),
       h('p', { class: 'hint small' }, 'Knit Assistant 2.0')));
+}
+
+// ── AI costs ────────────────────────────────────────────────────────────────
+const euros = v => (v > 0 && v < 0.01 ? 'under 1 cent' : new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(v));
+
+function usageCard() {
+  if (!AI.getKey()) return null;
+  const body = h('p', { class: 'hint', style: 'margin:0' }, 'Loading…');
+  const card = h('div', { class: 'card' }, h('h3', {}, 'AI costs'), body);
+  (async () => {
+    const [fx, key, cr] = await Promise.all([AI.usdToEur(), AI.keyInfo().catch(() => null), AI.credits().catch(() => null)]);
+    const e = usd => euros(Number(usd) * fx.rate);
+    const local = AI.localUsage();
+    const rows = [
+      ['This month on this device', e(local.month)],
+      key?.usage_monthly != null ? ['This month with this key, all devices', e(key.usage_monthly)] : null,
+      key?.usage != null ? ['Since you made this key', e(key.usage)] : null,
+      cr?.total_credits != null ? ['Credit left on your OpenRouter account', e(cr.total_credits - cr.total_usage)] : null,
+      key?.limit_remaining != null ? ['Left on this key’s spending limit', e(key.limit_remaining)] : null,
+    ].filter(Boolean);
+    body.replaceWith(
+      h('dl', { class: 'kv' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, h('b', {}, v))])),
+      h('p', { class: 'hint small', style: 'margin:0' }, `OpenRouter charges in US dollars. Shown in euros at ${fx.rate.toFixed(3)} € per dollar${fx.approx ? ', an approximate rate because today’s couldn’t be loaded' : ', today’s rate'}.`));
+  })();
+  return card;
 }
 
 // ── Sync settings ───────────────────────────────────────────────────────────
