@@ -256,3 +256,5 @@ dialog#sheet.full .sheet-in { max-height: 100dvh; height: 100%; padding-top: cal
 .pages img { width: 100%; height: auto; background: #fff; }
 .pattern-text { white-space: pre-wrap; font: 15px/1.55 var(--body); padding: 0 18px; margin: 0; }
 .full-photo { width: 100%; height: auto; border-radius: 8px; }
+.pastebox { border: 2px dashed var(--line); border-radius: 14px; padding: 14px; text-align: center; color: var(--muted); font-weight: 600; -webkit-user-select: text; user-select: text; cursor: text; outline: none; }
+.pastebox:focus { border-color: var(--blue); color: var(--blue); }

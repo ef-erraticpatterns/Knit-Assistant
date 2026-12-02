@@ -291,9 +291,23 @@ function tapPic(ref, opts, title) {
   return el;
 }
 
+// Safari often copies a web picture as its address rather than the picture itself,
+// so every route here accepts either and loads the picture from the address.
 function photoPicker(initial, onPick) {
   const prevWrap = h('div', {}, initial ? pic(initial, { cls: 'preview' }) : null);
   const show = f => { onPick(f); prevWrap.replaceChildren(h('img', { class: 'preview', src: URL.createObjectURL(f), alt: '' })); };
+  const fromUrl = async url => {
+    try {
+      const r = await fetchWithin(url, 15000);
+      const b = await r.blob();
+      if (r.ok && b.type.startsWith('image/')) { show(new File([b], 'pasted', { type: b.type })); return; }
+    } catch { /* the site doesn't allow downloading; show it from the web instead */ }
+    onPick({ url });
+    prevWrap.replaceChildren(pic({ url }, { cls: 'preview' }));
+  };
+  const urlIn = t => (t || '').split(/\s+/).find(x => safeUrl(x));
+  const notPicture = () => toast('That wasn’t a picture. In Safari, press and hold the picture, tap Copy, then try again.');
+
   const input = h('input', { type: 'file', accept: 'image/*' });
   input.addEventListener('change', () => { if (input.files[0]) show(input.files[0]); });
   const upload = h('label', { class: 'upload' }, icon('camera'), initial ? 'Change photo' : 'Choose a photo or screenshot', input);
@@ -301,27 +315,52 @@ function photoPicker(initial, onPick) {
   upload.addEventListener('drop', e => {
     e.preventDefault();
     const f = [...(e.dataTransfer?.files || [])].find(x => x.type.startsWith('image/'));
-    if (f) show(f);
+    const u = urlIn(e.dataTransfer?.getData('text/uri-list')) || urlIn(e.dataTransfer?.getData('text/plain'));
+    if (f) show(f); else if (u) fromUrl(u);
   });
+
+  const placeholder = 'Or press and hold here, then tap Paste';
+  const box = h('div', { class: 'pastebox', contenteditable: 'true', inputmode: 'none', role: 'textbox', 'aria-label': 'Paste a picture here' }, placeholder);
+  box.addEventListener('paste', e => {
+    e.preventDefault();
+    const cd = e.clipboardData;
+    const f = [...(cd?.files || [])].find(x => x.type.startsWith('image/'))
+      || [...(cd?.items || [])].find(i => i.kind === 'file' && i.type.startsWith('image/'))?.getAsFile();
+    if (f) { show(f); return; }
+    const src = (cd?.getData('text/html') || '').match(/<img[^>]+src=["']([^"']+)["']/i)?.[1];
+    const u = safeUrl(src) || urlIn(cd?.getData('text/uri-list')) || urlIn(cd?.getData('text/plain'));
+    if (u) fromUrl(u); else notPicture();
+  });
+  box.addEventListener('input', () => { box.textContent = placeholder; });
+
   const paste = navigator.clipboard?.read ? h('button', { class: 'btn small', type: 'button', onclick: async () => {
     try {
       for (const item of await navigator.clipboard.read()) {
         const type = item.types.find(t => t.startsWith('image/'));
         if (type) { show(new File([await item.getType(type)], 'pasted', { type })); return; }
+        for (const t of ['text/uri-list', 'text/plain', 'text/html']) {
+          if (!item.types.includes(t)) continue;
+          const text = await (await item.getType(t)).text();
+          const u = t === 'text/html' ? safeUrl(text.match(/<img[^>]+src=["']([^"']+)["']/i)?.[1]) : urlIn(text);
+          if (u) { fromUrl(u); return; }
+        }
       }
-      toast('There’s no picture to paste. In Safari, press and hold the picture, tap Copy, then try again.');
-    } catch { toast('Couldn’t paste. In Safari, press and hold the picture, tap Copy, then try again.'); }
+      notPicture();
+    } catch { toast('Couldn’t paste with the button. Try pressing and holding the box below instead.'); }
   } }, 'Paste a copied picture') : null;
-  return { el: h('div', { class: 'form' }, prevWrap, upload, paste,
+  return { el: h('div', { class: 'form' }, prevWrap, upload, paste, box,
     h('p', { class: 'hint small muted', style: 'margin:0' }, 'You can also drag a picture here from Safari next to the app.')), prevWrap, show };
 }
+
+// A picked picture is a file, or a web address when the site won't let us download it.
+const storePicked = x => (x instanceof Blob ? storePhoto(x) : keepImage(x.url));
 
 function coverForm(p) {
   let file = null;
   const ph = photoPicker(p.cover, f => { file = f; });
   openSheet('Project photo', ph.el, h('button', { class: 'btn primary wide', onclick: async () => {
     if (!file) { closeSheet(); return; }
-    try { const old = p.cover; p.cover = await storePhoto(file); p.updatedAt = now(); save(); dropImage(old); closeSheet(); render(); }
+    try { const old = p.cover; p.cover = await storePicked(file); p.updatedAt = now(); save(); dropImage(old); closeSheet(); render(); }
     catch { toast('Couldn’t save that photo. Try a smaller one.'); }
   } }, 'Save photo'));
 }
@@ -355,7 +394,7 @@ function wishForm(w) {
     saveBtn.disabled = true;
     try {
       const old = w?.image;
-      if (file) image = await storePhoto(file);
+      if (file) image = await storePicked(file);
       else if (image?.url && image.url !== old?.url) image = await keepImage(image.url);
       if (old?.id && old.id !== image?.id) setTimeout(() => dropImage(old));
       const data = { title: title.value.trim(), url: url.value.trim(), designer: designer.value.trim(), kind: kind.value, note: note.value.trim(), image };
@@ -567,7 +606,7 @@ function projectForm(p) {
     }
     const np = { id: uid(), ...data, counters: [], shopping: [], palette: [], createdAt: now(), cover: null };
     if (yarn.value.trim()) np.pick = { yarn: yarn.value.trim() };
-    try { if (file) np.cover = await storePhoto(file); } catch { toast('The photo couldn’t be saved, but the project was.'); }
+    try { if (file) np.cover = await storePicked(file); } catch { toast('The photo couldn’t be saved, but the project was.'); }
     state.projects.unshift(np); save(); closeSheet(); openProject(np.id);
   });
   openSheet(p ? 'Edit project' : 'New project', h('div', { class: 'form' },
