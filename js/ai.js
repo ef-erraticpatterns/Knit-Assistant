@@ -1,11 +1,40 @@
 // All AI calls go through OpenRouter with the knitter's own key.
-export const MODELS = [
-  ['google/gemini-2.5-flash', 'Gemini 2.5 Flash (recommended)'],
-  ['google/gemini-2.5-flash-lite', 'Gemini 2.5 Flash Lite (faster)'],
-  ['anthropic/claude-haiku-4-5', 'Claude Haiku 4.5'],
-  ['mistralai/mistral-7b-instruct:free', 'Mistral 7B (free, text only)'],
-  ['meta-llama/llama-3.1-8b-instruct:free', 'Llama 3.1 8B (free, text only)'],
+// The model list is loaded live, because OpenRouter retires models often.
+const PREFER = [
+  /^google\/gemini-[\d.]+-flash$/,
+  /^google\/gemini-[\d.]+-flash-lite$/,
+  /^anthropic\/claude-haiku/,
+  /^openai\/gpt-[\d.]+-mini$/,
+  /^google\/gemini-.*flash/,
 ];
+let modelCache = null;
+export async function listModels() {
+  if (modelCache) return modelCache;
+  const r = await fetch('https://openrouter.ai/api/v1/models');
+  if (!r.ok) throw new Error('Couldn’t load the model list from OpenRouter.');
+  const j = await r.json();
+  modelCache = (j.data || []).map(m => ({
+    id: m.id, name: m.name || m.id, created: m.created || 0, ctx: m.context_length || 0,
+    in: Number(m.pricing?.prompt) * 1e6, out: Number(m.pricing?.completion) * 1e6,
+    image: (m.architecture?.input_modalities || []).includes('image') || /image/.test(m.architecture?.modality || ''),
+  })).filter(m => m.image && m.ctx >= 32000 && Number.isFinite(m.in) && Number.isFinite(m.out)
+    && m.in <= 1.5 && !/preview|exp|beta|:free|image-?gen|-image\b/i.test(m.id));
+  return modelCache;
+}
+// Newest model of each preferred family, best first.
+export async function recommendedModels() {
+  const list = await listModels();
+  const picks = [];
+  for (const re of PREFER) {
+    const best = list.filter(m => re.test(m.id) && !picks.includes(m)).sort((a, b) => b.created - a.created)[0];
+    if (best) picks.push(best);
+  }
+  return picks;
+}
+// Rough cost of reading one longer pattern: about 90k tokens in, 25k out.
+export const patternCost = m => (90000 * m.in + 25000 * m.out) / 1e6;
+let onModelSwitch = () => {};
+export function setModelSwitchHandler(fn) { onModelSwitch = fn; }
 export const getKey = () => localStorage.getItem('orApiKey') || '';
 export const setKey = k => (k ? localStorage.setItem('orApiKey', k) : localStorage.removeItem('orApiKey'));
 // Keys made with an end date stop working then; remember it so the app can warn ahead.
@@ -21,12 +50,31 @@ export function keyExpiryNote() {
   if (days <= 7) return `Your OpenRouter key expires ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`} (${fmtDate(d)}). Make a new one at openrouter.ai/keys before then.`;
   return '';
 }
-export const getModel = () => localStorage.getItem('orModel') || MODELS[0][0];
+export const getModel = () => localStorage.getItem('orModel') || '';
 export const setModel = m => localStorage.setItem('orModel', m);
 
-export async function request(messages, { maxTokens, timeout = 90000, temperature } = {}) {
+export async function request(messages, opts = {}) {
+  if (!getKey()) throw new Error('Add your OpenRouter key in Settings first.');
+  if (!getModel()) {
+    const rec = (await recommendedModels().catch(() => []))[0];
+    if (!rec) throw new Error('Couldn’t find an AI model. Pick one in Settings.');
+    setModel(rec.id);
+  }
+  try { return await attempt(messages, opts); }
+  catch (e) {
+    if (!e.modelGone) throw e;
+    // The chosen model was retired: switch to the best current one and try once more.
+    const old = getModel();
+    const rec = (await recommendedModels().catch(() => [])).find(m => m.id !== old);
+    if (!rec) throw new Error(`The model ${old} is no longer available. Pick another one in Settings.`);
+    setModel(rec.id);
+    onModelSwitch(old, rec);
+    return attempt(messages, opts);
+  }
+}
+
+async function attempt(messages, { maxTokens, timeout = 90000, temperature } = {}) {
   const key = getKey();
-  if (!key) throw new Error('Add your OpenRouter key in Settings first.');
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
@@ -51,7 +99,11 @@ export async function request(messages, { maxTokens, timeout = 90000, temperatur
       }
       if (res.status === 402) throw new Error('Your OpenRouter credit has run out. Top up at openrouter.ai.');
       if (res.status === 429) throw new Error('Too many requests right now. Wait a minute and try again.');
-      throw new Error(err.error?.message || `OpenRouter error ${res.status}`);
+      const msg = err.error?.message || `OpenRouter error ${res.status}`;
+      if ([400, 404].includes(res.status) && /not a valid model|no endpoints|no longer (available|supported)|is not available|model.{0,60}(not found|does not exist|unavailable|deprecated|retired)/i.test(msg)) {
+        throw Object.assign(new Error(msg), { modelGone: true });
+      }
+      throw new Error(msg);
     }
     const d = await res.json();
     const text = d.choices?.[0]?.message?.content;

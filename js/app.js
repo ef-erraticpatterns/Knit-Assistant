@@ -1142,16 +1142,41 @@ function richText(text) {
   return esc.replace(/^#{1,4}\s*(.+)$/gm, '<strong>$1</strong>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
 }
 
+// Model choice, filled from OpenRouter's live list with a rough cost per pattern.
+function modelPicker(onPick) {
+  const cur = AI.getModel();
+  const sel = h('select', {}, h('option', { value: cur }, cur || 'Loading models…'));
+  const note = h('p', { class: 'hint small', style: 'margin:0' }, 'Loading the current models from OpenRouter…');
+  const cents = c => (c < 0.01 ? 'under 1 cent' : `about ${Math.round(c * 100)} cents`);
+  const label = m => `${m.name.replace(/^[^:]+:\s*/, '')} · ${cents(AI.patternCost(m))} per pattern`;
+  (async () => {
+    try {
+      const [rec, all] = await Promise.all([AI.recommendedModels(), AI.listModels()]);
+      const others = all.filter(m => !rec.includes(m)).sort((a, b) => AI.patternCost(a) - AI.patternCost(b)).slice(0, 30);
+      const chosen = cur && all.some(m => m.id === cur) ? cur : rec[0]?.id || '';
+      sel.replaceChildren(
+        h('optgroup', { label: 'Recommended' }, rec.map((m, i) => h('option', { value: m.id, selected: m.id === chosen }, `${i === 0 ? 'Best pick: ' : ''}${label(m)}`))),
+        others.length ? h('optgroup', { label: 'Other models that can read photos' }, others.map(m => h('option', { value: m.id, selected: m.id === chosen }, label(m)))) : null);
+      if (chosen && chosen !== cur) {
+        AI.setModel(chosen);
+        note.textContent = cur ? `${cur} isn’t available any more, so I switched to ${chosen}.` : `Using ${chosen}.`;
+      } else note.textContent = 'The price is roughly what reading one longer pattern costs. Chat questions cost much less.';
+    } catch { note.textContent = 'Couldn’t load the model list. Check your internet connection.'; }
+  })();
+  sel.addEventListener('change', () => { AI.setModel(sel.value); onPick?.(sel.value); });
+  return { sel, note };
+}
+
 function keySetup() {
   const key = h('input', { type: 'password', placeholder: 'sk-or-v1-…', autocomplete: 'off' });
-  const model = h('select', {}, AI.MODELS.map(([v, l]) => h('option', { value: v, selected: AI.getModel() === v }, l)));
+  const model = modelPicker();
   const expires = h('input', { type: 'date', value: AI.getKeyExpiry() });
   return h('div', { class: 'wrap' }, h('div', { class: 'card' }, h('h3', {}, 'Ask a knitting expert'),
     h('p', { class: 'hint' }, 'Questions, pattern reading and step-by-step guides use AI through OpenRouter with your own key. It stays on this phone.'),
-    field('OpenRouter key', key), field('Key expires on (if you set an end date)', expires), field('AI model', model),
+    field('OpenRouter key', key), field('Key expires on (if you set an end date)', expires), field('AI model', model.sel), model.note,
     h('button', { class: 'btn primary', onclick: () => {
       if (!key.value.trim()) { key.focus(); return; }
-      AI.setKey(key.value.trim()); AI.setKeyExpiry(expires.value); AI.setModel(model.value); render();
+      AI.setKey(key.value.trim()); AI.setKeyExpiry(expires.value); if (model.sel.value) AI.setModel(model.sel.value); render();
     } }, 'Save key'),
     h('p', { class: 'hint small' }, 'Get a key at ', h('a', { href: 'https://openrouter.ai/keys', target: '_blank', rel: 'noopener' }, 'openrouter.ai/keys'), '.')));
 }
@@ -1211,8 +1236,7 @@ function openSettings() {
   const keyInput = h('input', { type: 'password', placeholder: key ? `Saved, ends in ${key.slice(-4)}` : 'sk-or-v1-…', autocomplete: 'off' });
   const expiry = h('input', { type: 'date', value: AI.getKeyExpiry() });
   expiry.addEventListener('change', () => { AI.setKeyExpiry(expiry.value); toast(expiry.value ? 'End date saved. You’ll get a reminder a week before.' : 'End date removed'); });
-  const model = h('select', {}, AI.MODELS.map(([v, l]) => h('option', { value: v, selected: AI.getModel() === v }, l)));
-  model.addEventListener('change', () => { AI.setModel(model.value); toast('Model saved'); });
+  const model = modelPicker(() => toast('Model saved'));
   const file = h('input', { type: 'file', accept: '.json,application/json,text/plain' });
   const paste = h('textarea', { placeholder: 'Or paste backup text here (starts with { )', style: 'min-height:80px' });
   const msg = h('p', { class: 'hint small', style: 'margin:0' });
@@ -1244,7 +1268,7 @@ function openSettings() {
         h('button', { class: 'btn small primary', onclick: () => { if (keyInput.value.trim()) { AI.setKey(keyInput.value.trim()); toast('Key saved'); closeSheet(); render(); } } }, 'Save key'),
         key ? dangerBtn('Remove key', () => { AI.setKey(''); closeSheet(); render(); }) : null),
       field('Key expires on (if you set an end date)', expiry),
-      field('Model', model)),
+      field('Model', model.sel), model.note),
     h('div', { class: 'card' }, h('h3', {}, 'Backup'),
       h('p', { class: 'hint' }, 'Everything is saved on this phone. Export a backup now and then, and use it to move your projects to another device.'),
       h('button', { class: 'btn', onclick: async () => {
@@ -1314,6 +1338,7 @@ function syncCard() {
 
 // ── Start ───────────────────────────────────────────────────────────────────
 setSavedHandler(() => scheduleSync());
+AI.setModelSwitchHandler((old, rec) => toast(`${old} isn’t available any more, so I switched to ${rec.name.replace(/^[^:]+:\s*/, '')}.`));
 setRemoteHandler(() => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   if (sheetEl.open || typing) pendingRender = true; else render();
