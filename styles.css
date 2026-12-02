@@ -365,3 +365,9 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .focus-wrap .counterbar button { height: 76px; font-size: 30px; }
 .focus-wrap .cb-num { font-size: 42px; }
 .focus-bar > div:first-child { flex: 1; }
+.step-label-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.link-btn { border: 0; background: none; padding: 0 0 6px; font: 600 14px var(--body); color: var(--blue); }
+.pdf-page { position: relative; width: 100%; background: #fff; }
+.pdf-page img { display: block; width: 100%; height: auto; }
+.step-frame { position: absolute; border: 3px solid #3d5fd0; border-radius: 6px; background: rgba(61, 95, 208, .12); pointer-events: none; }
+.step-mark { background: var(--blue-soft); color: var(--ink); border-radius: 4px; box-shadow: 0 0 0 2px var(--blue); }

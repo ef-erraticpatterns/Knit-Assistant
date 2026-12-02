@@ -966,7 +966,7 @@ function guided(p, awake) {
     h('div', { class: 'tools' },
       tool('Focus', () => setFocus(true)),
       tool('Overview', () => overview(p)),
-      hasPattern(p) ? tool('Pattern', () => viewPattern(p)) : null,
+      hasPattern(p) ? tool('Pattern', () => viewPattern(p, { sectionId: s.id, step: Math.min(s.currentStep || 0, Math.max(0, (s.instructions || []).length - 1)) })) : null,
       tool(noteCount ? `Notes (${noteCount})` : 'Notes', () => { ui.notesOpen = !ui.notesOpen; render(); }, ui.notesOpen),
       tool('Ask', () => { ui.askProject = p.id; ui.askSection = s.id; ui.draft = `I'm on “${s.title}”. `; go('ask'); }),
       SR ? tool(voice.on ? 'Listening' : 'Voice', () => (voice.on ? stopVoice() : startVoice()), voice.on) : null),
@@ -1038,41 +1038,145 @@ async function finishedPart(p, s) {
 // ── Pattern viewer ──────────────────────────────────────────────────────────
 const hasPattern = p => !!(p.pdfId || p.patternPages?.length || p.patternText);
 
-async function viewPattern(p) {
+// Find where each guide step sits in the PDF. Steps are matched in order, so a line that
+// appears many times ("Row 1 (WS): P all sts.") is found after the previous step, not at the first match.
+const compactText = t => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+async function locateSteps(pdf, sections) {
+  const pages = [];
+  const owner = [];
+  let text = '';
+  for (let n = 1; n <= Math.min(pdf.numPages, 40); n++) {
+    const items = (await (await pdf.getPage(n)).getTextContent()).items;
+    pages[n] = items;
+    items.forEach((it, i) => { const c = compactText(it.str); text += c; for (let k = 0; k < c.length; k++) owner.push([n, i]); });
+  }
+  const found = new Map();
+  let cursor = 0;
+  for (const s of sections) (s.instructions || []).forEach((it, k) => {
+    let at = -1, len = 0;
+    for (const needle of [it.original, it.highlight].map(compactText).filter(x => x.length >= 6)) {
+      for (const L of [needle.length, 80, 40, 20].filter(L => L <= needle.length)) {
+        const piece = needle.slice(0, L);
+        at = text.indexOf(piece, cursor);
+        if (at === -1) at = text.indexOf(piece);
+        if (at !== -1) { len = L; break; }
+      }
+      if (at !== -1) break;
+    }
+    if (at === -1) return;
+    if (at >= cursor) cursor = at + len;
+    const marks = new Map();
+    for (let c = at; c < at + len; c++) {
+      const [pg, i] = owner[c];
+      if (!marks.has(pg)) marks.set(pg, new Set());
+      marks.get(pg).add(i);
+    }
+    found.set(`${s.id}:${k}`, marks);
+  });
+  return { pages, found };
+}
+
+// One frame per text line of the step, as percentages of the page so it follows zoom.
+function frameRects(items, idxs, vp) {
+  const lines = [];
+  for (const i of idxs) {
+    const it = items[i];
+    if (!it?.str?.trim()) continue;
+    const t = pdfjsLib.Util.transform(vp.transform, it.transform);
+    const fh = Math.hypot(t[2], t[3]);
+    const r = { x1: t[4], x2: t[4] + it.width * vp.scale, y1: t[5] - fh, y2: t[5] + fh * 0.25 };
+    const line = lines.find(l => Math.abs(l.y1 - r.y1) < fh * 0.6);
+    if (line) { line.x1 = Math.min(line.x1, r.x1); line.x2 = Math.max(line.x2, r.x2); line.y2 = Math.max(line.y2, r.y2); }
+    else lines.push(r);
+  }
+  return lines.map(l => ({
+    left: (l.x1 - 6) / vp.width * 100, top: (l.y1 - 4) / vp.height * 100,
+    width: (l.x2 - l.x1 + 12) / vp.width * 100, height: (l.y2 - l.y1 + 8) / vp.height * 100,
+  }));
+}
+
+// `target` ({ sectionId, step }) opens the PDF at that step and frames it.
+async function viewPattern(p, target) {
   let z = Number(lsGet('ka-zoom')) || 1;
   const pages = h('div', { class: 'pages', style: `width:${z * 100}%` });
   const zoom = d => { z = Math.max(1, Math.min(3, z + d)); pages.style.width = `${z * 100}%`; lsSet('ka-zoom', String(z)); };
+  const status = h('p', { class: 'hint small muted', style: 'margin:0' });
+  let jump = null;
+  const jumpBtn = h('button', { class: 'btn small', hidden: true, onclick: () => jump?.() }, 'Back to my step');
   openSheet(p.guide?.patternName || p.name,
-    h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: () => zoom(-0.5) }, 'Smaller'), h('button', { class: 'btn small', onclick: () => zoom(0.5) }, 'Bigger')),
+    h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: () => zoom(-0.5) }, 'Smaller'),
+      h('button', { class: 'btn small', onclick: () => zoom(0.5) }, 'Bigger'), jumpBtn),
+    status,
     h('div', { class: 'viewer' }, pages));
   sheetEl.classList.add('full');
   const note = t => pages.append(h('p', { class: 'hint', style: 'padding:0 18px' }, t));
+  const step = target && p.guide?.sections.find(x => x.id === target.sectionId)?.instructions?.[target.step];
+
   if (p.pdfId) {
     const blob = await getBlob(p.pdfId).catch(() => null);
-    if (!blob) { note('The PDF isn’t on this device yet. If you use sync, it arrives shortly.'); }
-    else if (typeof pdfjsLib === 'undefined') { note('Opening PDFs needs an internet connection the first time.'); }
-    else {
-      try {
-        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
-        for (let i = 1; i <= Math.min(pdf.numPages, 40); i++) {
-          if (!pages.isConnected) return;
-          const page = await pdf.getPage(i);
-          const vp = page.getViewport({ scale: 1 });
-          const v = page.getViewport({ scale: 1400 / vp.width });
-          const c = h('canvas', { width: Math.round(v.width), height: Math.round(v.height) });
-          await page.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
-          const img = await new Promise(res => c.toBlob(b => res(h('img', { src: URL.createObjectURL(b), alt: `Page ${i}` })), 'image/jpeg', 0.85));
-          pages.append(img);
+    if (!blob) { note('The PDF isn’t on this device yet. If you use sync, it arrives shortly.'); return; }
+    if (typeof pdfjsLib === 'undefined') { note('Opening PDFs needs an internet connection the first time.'); return; }
+    try {
+      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+      let marks = null, texts = null;
+      if (step) {
+        status.textContent = 'Finding your step in the pattern…';
+        try { const r = await locateSteps(pdf, p.guide.sections); texts = r.pages; marks = r.found.get(`${target.sectionId}:${target.step}`); } catch { /* open without a frame */ }
+        status.textContent = marks ? `Your step is on page ${Math.min(...marks.keys())}, framed in blue.` : 'Couldn’t find this exact step in the PDF, so it opens at the start.';
+      }
+      const count = Math.min(pdf.numPages, 40);
+      // Lay out every page first so scrolling to the step is stable, then draw the step's page first.
+      const slots = [];
+      for (let i = 1; i <= count; i++) {
+        const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
+        const slot = h('div', { class: 'pdf-page', style: `aspect-ratio:${vp.width}/${vp.height}` });
+        slots[i] = slot; pages.append(slot);
+      }
+      const first = marks ? Math.min(...marks.keys()) : 1;
+      const order = [first, ...Array.from({ length: count }, (_, k) => k + 1).filter(n => n !== first)];
+      for (const i of order) {
+        if (!pages.isConnected) return;
+        const page = await pdf.getPage(i);
+        const vp = page.getViewport({ scale: 1400 / page.getViewport({ scale: 1 }).width });
+        const c = h('canvas', { width: Math.round(vp.width), height: Math.round(vp.height) });
+        await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        const img = await new Promise(res => c.toBlob(b => res(h('img', { src: URL.createObjectURL(b), alt: `Page ${i}` })), 'image/jpeg', 0.85));
+        slots[i].append(img);
+        if (marks?.has(i)) {
+          const frames = frameRects(texts[i], marks.get(i), vp).map(r => h('div', {
+            class: 'step-frame', style: `left:${r.left}%;top:${r.top}%;width:${r.width}%;height:${r.height}%`,
+          }));
+          slots[i].append(...frames);
+          if (i === first && frames[0]) {
+            jump = () => frames[0].scrollIntoView({ block: 'center', inline: 'nearest' });
+            jumpBtn.hidden = false;
+            requestAnimationFrame(jump);
+          }
         }
-      } catch { note('This PDF couldn’t be opened.'); }
-    }
+      }
+    } catch { note('This PDF couldn’t be opened.'); }
   } else if (p.patternPages?.length) {
+    if (step) status.textContent = 'Framing your step works for PDF patterns. Here are your page photos.';
     for (const id of p.patternPages) {
       const u = await blobUrl(id);
       pages.append(u ? h('img', { src: u, alt: '' }) : h('p', { class: 'hint' }, 'A page photo hasn’t arrived on this device yet.'));
     }
   } else {
-    pages.append(h('pre', { class: 'pattern-text' }, p.patternText || 'No pattern saved for this project.'));
+    const text = p.patternText || 'No pattern saved for this project.';
+    const needle = (step?.original || '').slice(0, 40).toLowerCase();
+    const at = needle ? text.toLowerCase().indexOf(needle) : -1;
+    const pre = h('pre', { class: 'pattern-text' });
+    if (at === -1) pre.textContent = text;
+    else {
+      const end = text.indexOf('\n', at + needle.length);
+      const stop = end === -1 ? text.length : end;
+      const mark = h('mark', { class: 'step-mark' }, text.slice(at, stop));
+      pre.append(text.slice(0, at), mark, text.slice(stop));
+      jump = () => mark.scrollIntoView({ block: 'center' }); jumpBtn.hidden = false;
+      requestAnimationFrame(jump);
+    }
+    pages.append(pre);
   }
 }
 
@@ -1200,7 +1304,10 @@ function instrCard(p, s, move) {
     h('div', { class: 'step-top' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
       s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
     it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, it.plain) : null,
-    pat ? h('div', { class: 'step-pattern' }, h('span', { class: 'step-label' }, 'Pattern'), h('p', {}, pat)) : null,
+    pat ? h('div', { class: 'step-pattern' },
+      h('div', { class: 'step-label-row' }, h('span', { class: 'step-label' }, 'Pattern'),
+        hasPattern(p) ? h('button', { class: 'link-btn', onclick: () => viewPattern(p, { sectionId: s.id, step: i }) }, 'Show in pattern') : null),
+      h('p', {}, pat)) : null,
     it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, it.stitchCount)) : null,
     moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'How to work the moves'),
       moves.map(m => h('div', { class: 'move' },
