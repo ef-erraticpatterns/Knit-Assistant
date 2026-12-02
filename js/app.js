@@ -1222,6 +1222,18 @@ async function buildGuide(p, text, answers) {
       } catch (e) { s.loadError = e.message; failed++; }
       save();
     }
+    // Most failures are one-off hiccups: give each failed part a second try before reporting.
+    for (let i = 0; i < n && failed; i++) {
+      const s = plan.sections[i];
+      if (!s.loadError) continue;
+      prog.set(`Trying part ${i + 1} again`, 98, s.title);
+      try {
+        const r = await AI.sectionInstructions(text, plan.sections, i);
+        Object.assign(s, { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount });
+        delete s.loadError; failed--;
+      } catch (e) { s.loadError = e.message; }
+      save();
+    }
     if (['idea', 'planning', 'buying'].includes(p.status)) p.status = 'knitting';
     if (/^(new project|untitled)$/i.test(p.name) && plan.patternName) p.name = plan.patternName;
     state.activeId = p.id; p.updatedAt = now(); save();
