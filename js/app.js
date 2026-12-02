@@ -34,6 +34,8 @@ const ICONS = {
   swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
   send: '<path d="M4 12l16-8-6 16-2-7z"/>',
   focus: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   gear: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
 };
 const icon = name => {
@@ -727,6 +729,7 @@ function viewKnitting() {
     return h('div', { class: 'wrap' }, h('p', { class: 'muted', style: 'margin:0' }, 'What are you knitting?'), pickProject());
   }
   setTop(h('h1', {}, h('span', { class: 'sub' }, 'Knitting'), p.name),
+    themeBtn(),
     iconBtn('focus', 'Focus mode', () => setFocus(true)),
     iconBtn('swap', 'Switch project', () => openSheet('Switch project', pickProject())), gearBtn());
   const awake = 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null;
@@ -788,10 +791,24 @@ function counterForm(list, owner, c) {
     c ? dangerBtn('Remove counter', () => { list.splice(list.indexOf(c), 1); save(); closeSheet(); render(); }) : null));
 }
 
+// ── Light and dark ──────────────────────────────────────────────────────────
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+const themeChoice = () => lsGet('ka-theme') || 'auto';
+const isDark = () => (themeChoice() === 'auto' ? darkQuery.matches : themeChoice() === 'dark');
+function applyTheme() {
+  const t = themeChoice();
+  if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark() ? '#11141f' : '#f4f6fc');
+}
+function setTheme(t) { lsSet('ka-theme', t); applyTheme(); render(); }
+darkQuery.addEventListener?.('change', applyTheme);
+const themeBtn = () => iconBtn(isDark() ? 'sun' : 'moon', isDark() ? 'Switch to light' : 'Switch to dark', () => setTheme(isDark() ? 'light' : 'dark'));
+
 // Focus mode hides everything but the step and the counter; it stays on until switched off.
 function setFocus(on) { ui.focus = on; lsSet('ka-focus', on ? '1' : '0'); render(); }
 const focusBar = (sub, title) => h('div', { class: 'focus-bar' },
   h('div', {}, sub ? h('span', { class: 'part-of' }, sub) : null, h('h2', {}, title)),
+  themeBtn(),
   h('button', { class: 'nav-btn', onclick: () => setFocus(false) }, 'Exit focus'));
 
 function countersOnly(p, awake) {
@@ -1570,7 +1587,11 @@ function openSettings() {
   };
   file.addEventListener('change', async () => { if (file.files[0]) doImport(await file.files[0].text()); });
 
+  const themeOpts = h('div', { class: 'row-btns' }, [['auto', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
+    h('button', { class: `opt${themeChoice() === v ? ' on' : ''}`, onclick: () => { setTheme(v); openSettings(); } }, l)));
   openSheet('Settings',
+    h('div', { class: 'card' }, h('h3', {}, 'Appearance'), themeOpts,
+      h('p', { class: 'hint small', style: 'margin:0' }, 'Automatic follows your iPad’s light or dark setting.')),
     syncCard(),
     h('div', { class: 'card' }, h('h3', {}, 'AI'),
       expiryBanner(),
@@ -1699,6 +1720,7 @@ document.addEventListener('focusout', () => setTimeout(() => {
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);
 navigator.storage?.persist?.().catch(() => {});
 migrateInlinePdfs().catch(() => {});
+applyTheme();
 render();
 syncNow();
 if (AI.keyExpiryNote() && lsGet('ka-expiry-shown') !== now().slice(0, 10)) {
