@@ -1043,36 +1043,58 @@ const hasPattern = p => !!(p.pdfId || p.patternPages?.length || p.patternText);
 const compactText = t => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
 async function locateSteps(pdf, sections) {
-  const pages = [];
-  const owner = [];
+  const pages = [], starts = [], owner = [];
   let text = '';
   for (let n = 1; n <= Math.min(pdf.numPages, 40); n++) {
     const items = (await (await pdf.getPage(n)).getTextContent()).items;
-    pages[n] = items;
-    items.forEach((it, i) => { const c = compactText(it.str); text += c; for (let k = 0; k < c.length; k++) owner.push([n, i]); });
+    pages[n] = items; starts[n] = [];
+    items.forEach((it, i) => {
+      starts[n][i] = text.length;
+      const c = compactText(it.str); text += c;
+      for (let k = 0; k < c.length; k++) owner.push([n, i]);
+    });
   }
-  const found = new Map();
-  let cursor = 0;
-  for (const s of sections) (s.instructions || []).forEach((it, k) => {
-    let at = -1, len = 0;
-    for (const needle of [it.original, it.highlight].map(compactText).filter(x => x.length >= 6)) {
-      for (const L of [needle.length, 80, 40, 20].filter(L => L <= needle.length)) {
-        const piece = needle.slice(0, L);
-        at = text.indexOf(piece, cursor);
-        if (at === -1) at = text.indexOf(piece);
-        if (at !== -1) { len = L; break; }
-      }
-      if (at !== -1) break;
-    }
-    if (at === -1) return;
-    if (at >= cursor) cursor = at + len;
+  const steps = [];
+  sections.forEach(s => (s.instructions || []).forEach((it, k) => steps.push({
+    key: `${s.id}:${k}`, it, needle: [it.original, it.highlight].map(compactText).find(x => x.length >= 6) || '',
+  })));
+  const near = (nd, from, to) => !!nd && text.slice(Math.max(0, from), Math.max(0, to)).includes(nd.slice(0, 24));
+  const marksAt = (at, len) => {
     const marks = new Map();
     for (let c = at; c < at + len; c++) {
       const [pg, i] = owner[c];
       if (!marks.has(pg)) marks.set(pg, new Set());
       marks.get(pg).add(i);
     }
-    found.set(`${s.id}:${k}`, marks);
+    return marks;
+  };
+  const found = new Map();
+  let cursor = 0;
+  steps.forEach((st, j) => {
+    // A line the knitter picked by hand always wins, and later steps are searched after it.
+    const pin = st.it.pdfAt;
+    const pinned = pin && pages[pin.page] ? pin.items.filter(i => pages[pin.page][i]) : [];
+    if (pinned.length) {
+      found.set(st.key, { marks: new Map([[pin.page, new Set(pinned)]]), how: 'pinned' });
+      cursor = Math.max(cursor, starts[pin.page][Math.max(...pinned)] + 1);
+      return;
+    }
+    // Only look forward from the previous step; among repeats, prefer the one whose neighbours match too.
+    let best = null;
+    for (const L of [st.needle.length, 80, 40, 20].filter(L => L >= 6 && L <= st.needle.length)) {
+      const piece = st.needle.slice(0, L);
+      for (let at = text.indexOf(piece, cursor); at !== -1; at = text.indexOf(piece, at + 1)) {
+        const score = (near(steps[j - 1]?.needle, at - 600, at) ? 1 : 0) + (near(steps[j + 1]?.needle, at + L, at + L + 600) ? 1 : 0);
+        if (!best || score > best.score) best = { at, len: L, score };
+        if (score === 2) break;
+      }
+      if (best) break;
+    }
+    if (best) { found.set(st.key, { marks: marksAt(best.at, best.len), how: 'exact' }); cursor = best.at + best.len; }
+    else {
+      const prev = [...found.values()].pop();
+      if (prev) found.set(st.key, { marks: prev.marks, how: 'near' });
+    }
   });
   return { pages, found };
 }
@@ -1119,35 +1141,89 @@ async function viewPattern(p, target) {
     if (typeof pdfjsLib === 'undefined') { note('Opening PDFs needs an internet connection the first time.'); return; }
     try {
       const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
-      let marks = null, texts = null;
+      let entry = null, texts = null;
       if (step) {
         status.textContent = 'Finding your step in the pattern…';
-        try { const r = await locateSteps(pdf, p.guide.sections); texts = r.pages; marks = r.found.get(`${target.sectionId}:${target.step}`); } catch { /* open without a frame */ }
-        status.textContent = marks ? `Your step is on page ${Math.min(...marks.keys())}, framed in blue.` : 'Couldn’t find this exact step in the PDF, so it opens at the start.';
+        try { const r = await locateSteps(pdf, p.guide.sections); texts = r.pages; entry = r.found.get(`${target.sectionId}:${target.step}`); } catch { /* open without a frame */ }
+      }
+      const marks = entry?.marks || null;
+      const first = marks ? Math.min(...marks.keys()) : 1;
+      const fixHint = ' Wrong place? Tap “Fix the place”, then tap the right line.';
+      if (step) {
+        status.textContent = !entry ? 'Couldn’t find this step in the PDF, so it opens at the start. Tap “Fix the place”, then tap the right line.'
+          : entry.how === 'pinned' ? `Your step on page ${first}, where you marked it.`
+          : entry.how === 'near' ? `Couldn’t find this exact line, so the step before it is framed, on page ${first}.${fixHint}`
+          : `Your step is on page ${first}, framed in blue.${fixHint}`;
       }
       const count = Math.min(pdf.numPages, 40);
-      // Lay out every page first so scrolling to the step is stable, then draw the step's page first.
-      const slots = [];
+      const slots = [], vps = [];
       for (let i = 1; i <= count; i++) {
         const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
         const slot = h('div', { class: 'pdf-page', style: `aspect-ratio:${vp.width}/${vp.height}` });
         slots[i] = slot; pages.append(slot);
       }
-      const first = marks ? Math.min(...marks.keys()) : 1;
+      const drawFrames = (i, idxs) => {
+        const frames = frameRects(texts[i], idxs, vps[i]).map(r => h('div', {
+          class: 'step-frame', style: `left:${r.left}%;top:${r.top}%;width:${r.width}%;height:${r.height}%`,
+        }));
+        slots[i].append(...frames);
+        return frames;
+      };
+
+      // Picking the right line by hand: one tap after "Fix the place" pins it to this step.
+      let picking = false;
+      if (step && texts) {
+        const fixBtn = h('button', { class: 'btn small', onclick: () => {
+          picking = !picking;
+          fixBtn.textContent = picking ? 'Cancel' : 'Fix the place';
+          pages.classList.toggle('picking', picking);
+          if (picking) status.textContent = 'Tap the line in the pattern where this step is.';
+        } }, 'Fix the place');
+        jumpBtn.after(fixBtn);
+        slots.forEach((slot, i) => slot?.addEventListener('click', e => {
+          if (!picking || !vps[i]) return;
+          const r = slot.getBoundingClientRect();
+          const vp = vps[i];
+          const x = (e.clientX - r.left) / r.width * vp.width, y = (e.clientY - r.top) / r.height * vp.height;
+          const boxes = texts[i].map((it, idx) => {
+            if (!it.str?.trim()) return null;
+            const t = pdfjsLib.Util.transform(vp.transform, it.transform);
+            const fh = Math.hypot(t[2], t[3]);
+            return { idx, fh, x1: t[4], x2: t[4] + it.width * vp.scale, y1: t[5] - fh, y2: t[5] + fh * 0.3 };
+          }).filter(Boolean);
+          const dist = b => (x >= b.x1 && x <= b.x2 ? 0 : Math.min(Math.abs(x - b.x1), Math.abs(x - b.x2))) + (y >= b.y1 && y <= b.y2 ? 0 : Math.min(Math.abs(y - b.y1), Math.abs(y - b.y2)) * 3);
+          const hit = boxes.sort((a, b) => dist(a) - dist(b))[0];
+          if (!hit || dist(hit) > 80) { status.textContent = 'Tap directly on a line of text.'; return; }
+          // The whole line, but only this column: neighbours on the same baseline with small gaps.
+          const row = boxes.filter(b => Math.abs(b.y1 - hit.y1) < hit.fh * 0.6).sort((a, b) => a.x1 - b.x1);
+          let lo = row.indexOf(hit), hi = lo;
+          while (lo > 0 && row[lo].x1 - row[lo - 1].x2 < hit.fh * 2.5) lo--;
+          while (hi < row.length - 1 && row[hi + 1].x1 - row[hi].x2 < hit.fh * 2.5) hi++;
+          const idxs = row.slice(lo, hi + 1).map(b => b.idx);
+          step.pdfAt = { page: i, items: idxs };
+          p.updatedAt = now(); save();
+          pages.querySelectorAll('.step-frame').forEach(el => el.remove());
+          if (!slots[i].querySelector('img')) return;
+          const frames = drawFrames(i, new Set(idxs));
+          jump = () => frames[0]?.scrollIntoView({ block: 'center', inline: 'nearest' });
+          jumpBtn.hidden = false;
+          picking = false; fixBtn.textContent = 'Fix the place'; pages.classList.remove('picking');
+          status.textContent = `Saved. This step now opens on page ${i}, here.`;
+        }));
+      }
+
       const order = [first, ...Array.from({ length: count }, (_, k) => k + 1).filter(n => n !== first)];
       for (const i of order) {
         if (!pages.isConnected) return;
         const page = await pdf.getPage(i);
         const vp = page.getViewport({ scale: 1400 / page.getViewport({ scale: 1 }).width });
+        vps[i] = vp;
         const c = h('canvas', { width: Math.round(vp.width), height: Math.round(vp.height) });
         await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
         const img = await new Promise(res => c.toBlob(b => res(h('img', { src: URL.createObjectURL(b), alt: `Page ${i}` })), 'image/jpeg', 0.85));
-        slots[i].append(img);
+        slots[i].prepend(img);
         if (marks?.has(i)) {
-          const frames = frameRects(texts[i], marks.get(i), vp).map(r => h('div', {
-            class: 'step-frame', style: `left:${r.left}%;top:${r.top}%;width:${r.width}%;height:${r.height}%`,
-          }));
-          slots[i].append(...frames);
+          const frames = drawFrames(i, marks.get(i));
           if (i === first && frames[0]) {
             jump = () => frames[0].scrollIntoView({ block: 'center', inline: 'nearest' });
             jumpBtn.hidden = false;
