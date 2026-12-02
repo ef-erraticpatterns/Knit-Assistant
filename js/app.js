@@ -1145,15 +1145,18 @@ function richText(text) {
 function keySetup() {
   const key = h('input', { type: 'password', placeholder: 'sk-or-v1-…', autocomplete: 'off' });
   const model = h('select', {}, AI.MODELS.map(([v, l]) => h('option', { value: v, selected: AI.getModel() === v }, l)));
+  const expires = h('input', { type: 'date', value: AI.getKeyExpiry() });
   return h('div', { class: 'wrap' }, h('div', { class: 'card' }, h('h3', {}, 'Ask a knitting expert'),
     h('p', { class: 'hint' }, 'Questions, pattern reading and step-by-step guides use AI through OpenRouter with your own key. It stays on this phone.'),
-    field('OpenRouter key', key), field('AI model', model),
+    field('OpenRouter key', key), field('Key expires on (if you set an end date)', expires), field('AI model', model),
     h('button', { class: 'btn primary', onclick: () => {
       if (!key.value.trim()) { key.focus(); return; }
-      AI.setKey(key.value.trim()); AI.setModel(model.value); render();
+      AI.setKey(key.value.trim()); AI.setKeyExpiry(expires.value); AI.setModel(model.value); render();
     } }, 'Save key'),
     h('p', { class: 'hint small' }, 'Get a key at ', h('a', { href: 'https://openrouter.ai/keys', target: '_blank', rel: 'noopener' }, 'openrouter.ai/keys'), '.')));
 }
+
+const expiryBanner = () => (AI.keyExpiryNote() ? h('div', { class: 'warning' }, AI.keyExpiryNote()) : null);
 
 function viewAsk() {
   setTop(h('h1', {}, 'Ask'), gearBtn());
@@ -1187,7 +1190,7 @@ function viewAsk() {
   const ideas = section ? ['What could go wrong in this part?', 'Explain this step more simply', 'I think I made a mistake', 'How many stitches should I have?']
     : p ? ['Is my yarn a good substitute?', 'How much yarn do I need?', 'Help me choose a size'] : ['What does k2tog mean?', 'How do I fix a dropped stitch?', 'How do I block a sweater?'];
 
-  const node = h('div', { class: 'ask wrap' }, picker,
+  const node = h('div', { class: 'ask wrap' }, expiryBanner(), picker,
     section ? h('p', { class: 'hint muted small', style: 'margin:0' }, `Knows you’re on “${section.title}”`) : null,
     h('div', { class: 'msgs' },
       history.length ? history.map(m => h('div', { class: `msg ${m.role}`, svg: richText(m.content) }))
@@ -1206,6 +1209,8 @@ function viewAsk() {
 function openSettings() {
   const key = AI.getKey();
   const keyInput = h('input', { type: 'password', placeholder: key ? `Saved, ends in ${key.slice(-4)}` : 'sk-or-v1-…', autocomplete: 'off' });
+  const expiry = h('input', { type: 'date', value: AI.getKeyExpiry() });
+  expiry.addEventListener('change', () => { AI.setKeyExpiry(expiry.value); toast(expiry.value ? 'End date saved. You’ll get a reminder a week before.' : 'End date removed'); });
   const model = h('select', {}, AI.MODELS.map(([v, l]) => h('option', { value: v, selected: AI.getModel() === v }, l)));
   model.addEventListener('change', () => { AI.setModel(model.value); toast('Model saved'); });
   const file = h('input', { type: 'file', accept: '.json,application/json,text/plain' });
@@ -1233,10 +1238,12 @@ function openSettings() {
   openSheet('Settings',
     syncCard(),
     h('div', { class: 'card' }, h('h3', {}, 'AI'),
+      expiryBanner(),
       field('OpenRouter key', keyInput),
       h('div', { class: 'row-btns' },
         h('button', { class: 'btn small primary', onclick: () => { if (keyInput.value.trim()) { AI.setKey(keyInput.value.trim()); toast('Key saved'); closeSheet(); render(); } } }, 'Save key'),
         key ? dangerBtn('Remove key', () => { AI.setKey(''); closeSheet(); render(); }) : null),
+      field('Key expires on (if you set an end date)', expiry),
       field('Model', model)),
     h('div', { class: 'card' }, h('h3', {}, 'Backup'),
       h('p', { class: 'hint' }, 'Everything is saved on this phone. Export a backup now and then, and use it to move your projects to another device.'),
@@ -1319,3 +1326,8 @@ navigator.storage?.persist?.().catch(() => {});
 migrateInlinePdfs().catch(() => {});
 render();
 syncNow();
+if (AI.keyExpiryNote() && lsGet('ka-expiry-shown') !== now().slice(0, 10)) {
+  lsSet('ka-expiry-shown', now().slice(0, 10));
+  setTimeout(() => openSheet('Your AI key', h('p', { style: 'margin:0' }, AI.keyExpiryNote()),
+    h('button', { class: 'btn primary', onclick: openSettings }, 'Open settings')), 600);
+}

@@ -8,6 +8,19 @@ export const MODELS = [
 ];
 export const getKey = () => localStorage.getItem('orApiKey') || '';
 export const setKey = k => (k ? localStorage.setItem('orApiKey', k) : localStorage.removeItem('orApiKey'));
+// Keys made with an end date stop working then; remember it so the app can warn ahead.
+export const getKeyExpiry = () => localStorage.getItem('orKeyExpires') || '';
+export const setKeyExpiry = d => (d ? localStorage.setItem('orKeyExpires', d) : localStorage.removeItem('orKeyExpires'));
+const fmtDate = d => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+export function keyExpiryNote() {
+  const d = getKeyExpiry();
+  if (!d || !getKey()) return '';
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((new Date(`${d}T00:00:00`) - today) / 86400000);
+  if (days < 0) return `Your OpenRouter key expired on ${fmtDate(d)}. Make a new one at openrouter.ai/keys and paste it in Settings.`;
+  if (days <= 7) return `Your OpenRouter key expires ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`} (${fmtDate(d)}). Make a new one at openrouter.ai/keys before then.`;
+  return '';
+}
 export const getModel = () => localStorage.getItem('orModel') || MODELS[0][0];
 export const setModel = m => localStorage.setItem('orModel', m);
 
@@ -30,7 +43,12 @@ export async function request(messages, { maxTokens, timeout = 90000, temperatur
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      if (res.status === 401) throw new Error('OpenRouter rejected your key. Check it in Settings.');
+      if (res.status === 401) {
+        const d = getKeyExpiry();
+        throw new Error(d && new Date(`${d}T23:59:59`) < Date.now()
+          ? `Your OpenRouter key expired on ${fmtDate(d)}. Make a new one at openrouter.ai/keys and paste it in Settings.`
+          : 'OpenRouter rejected your key. If you gave it an end date, it may have run out. Check it in Settings.');
+      }
       if (res.status === 402) throw new Error('Your OpenRouter credit has run out. Top up at openrouter.ai.');
       if (res.status === 429) throw new Error('Too many requests right now. Wait a minute and try again.');
       throw new Error(err.error?.message || `OpenRouter error ${res.status}`);
