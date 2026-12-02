@@ -33,6 +33,7 @@ const ICONS = {
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
   send: '<path d="M4 12l16-8-6 16-2-7z"/>',
+  focus: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   gear: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
 };
 const icon = name => {
@@ -178,7 +179,7 @@ const lsGet = k => { try { return localStorage.getItem(k); } catch { return null
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const ui = {
   tab: lsGet('ka-tab') || 'projects', projectId: null, seg: 'projects', pfilter: 'all', wfilter: 'all',
-  q: '', askProject: undefined, askSection: null, draft: '',
+  q: '', askProject: undefined, askSection: null, draft: '', focus: lsGet('ka-focus') === '1',
 };
 let lastKey = '';
 
@@ -197,6 +198,7 @@ function render() {
   const keep = key === lastKey ? view.scrollTop : 0;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
   document.body.dataset.tab = ui.tab;
+  document.body.classList.toggle('focus', ui.tab === 'knitting' && ui.focus && !!project(state.activeId));
   knitControls = null;
   if (ui.tab !== 'knitting' && voice.on) stopVoice();
   const node = { wishlist: viewWishlist, projects: viewProjects, knitting: viewKnitting, glossary: viewGlossary, ask: viewAsk }[ui.tab]?.() || viewProjects();
@@ -725,6 +727,7 @@ function viewKnitting() {
     return h('div', { class: 'wrap' }, h('p', { class: 'muted', style: 'margin:0' }, 'What are you knitting?'), pickProject());
   }
   setTop(h('h1', {}, h('span', { class: 'sub' }, 'Knitting'), p.name),
+    iconBtn('focus', 'Focus mode', () => setFocus(true)),
     iconBtn('swap', 'Switch project', () => openSheet('Switch project', pickProject())), gearBtn());
   const awake = 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null;
   return p.guide?.sections?.length ? guided(p, awake) : countersOnly(p, awake);
@@ -785,11 +788,19 @@ function counterForm(list, owner, c) {
     c ? dangerBtn('Remove counter', () => { list.splice(list.indexOf(c), 1); save(); closeSheet(); render(); }) : null));
 }
 
+// Focus mode hides everything but the step and the counter; it stays on until switched off.
+function setFocus(on) { ui.focus = on; lsSet('ka-focus', on ? '1' : '0'); render(); }
+const focusBar = (sub, title) => h('div', { class: 'focus-bar' },
+  h('div', {}, sub ? h('span', { class: 'part-of' }, sub) : null, h('h2', {}, title)),
+  h('button', { class: 'nav-btn', onclick: () => setFocus(false) }, 'Exit focus'));
+
 function countersOnly(p, awake) {
   if (!p.counters?.length) { p.counters = [{ id: uid(), label: 'Rows', value: 0 }]; save(); }
   const [main, ...rest] = p.counters;
   const counter = bigCounter({ label: main.label, get: () => main.value || 0, set: v => { main.value = v; }, target: main.target });
   knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1) };
+  if (ui.focus) return h('div', { class: 'wrap focus-wrap' }, focusBar('', p.name), counter,
+    rest.length ? h('div', { class: 'minis' }, rest.map(c => miniCounter(c, p.counters, p))) : null);
   return h('div', { class: 'wrap' },
     counter,
     h('div', { class: 'minis' }, rest.map(c => miniCounter(c, p.counters, p)),
@@ -915,6 +926,14 @@ function guided(p, awake) {
   });
   knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => move(1), prev: () => move(-1) };
 
+  if (ui.focus) return h('div', { class: 'wrap knit focus-wrap' },
+    focusBar(`${p.name} · Part ${idx + 1} of ${secs.length}`, s.title),
+    parts,
+    instrBox,
+    nextBox,
+    s.counters.length ? h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s))) : null,
+    counter);
+
   const tool = (label, onclick, on) => h('button', { class: `tool${on ? ' on' : ''}`, onclick }, label);
   const noteCount = (s.notes || []).length;
 
@@ -928,6 +947,7 @@ function guided(p, awake) {
     instrBox,
     nextBox,
     h('div', { class: 'tools' },
+      tool('Focus', () => setFocus(true)),
       tool('Overview', () => overview(p)),
       hasPattern(p) ? tool('Pattern', () => viewPattern(p)) : null,
       tool(noteCount ? `Notes (${noteCount})` : 'Notes', () => { ui.notesOpen = !ui.notesOpen; render(); }, ui.notesOpen),
