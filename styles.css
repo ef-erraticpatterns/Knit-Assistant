@@ -258,3 +258,24 @@ dialog#sheet.full .sheet-in { max-height: 100dvh; height: 100%; padding-top: cal
 .full-photo { width: 100%; height: auto; border-radius: 8px; }
 .pastebox { border: 2px dashed var(--line); border-radius: 14px; padding: 14px; text-align: center; color: var(--muted); font-weight: 600; -webkit-user-select: text; user-select: text; cursor: text; outline: none; }
 .pastebox:focus { border-color: var(--blue); color: var(--blue); }
+.gallery-wrap { position: relative; }
+.gallery { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.gallery::-webkit-scrollbar { display: none; }
+.slide { flex: 0 0 100%; min-width: 0; scroll-snap-align: center; display: flex; align-items: center; justify-content: center; background: var(--sunk); height: min(75dvh, 115vw); }
+.slide img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
+.full-gallery { margin: 0 -18px; }
+.full-gallery .slide { height: calc(100dvh - 150px); background: none; }
+.dots { position: absolute; left: 0; right: 0; bottom: 10px; display: flex; justify-content: center; gap: 6px; pointer-events: none; }
+.dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255, 255, 255, .6); box-shadow: 0 0 0 1px rgba(0, 0, 0, .25); }
+.dots i.on { background: #fff; transform: scale(1.25); }
+.gal-btn { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .85); color: #141a2e; font: 700 24px/1 var(--body); display: none; }
+.gal-btn.prev { left: 10px; } .gal-btn.next { right: 10px; }
+@media (hover: hover) { .gal-btn { display: block; } }
+.hero .photo-btn { z-index: 1; }
+.count-badge { align-self: flex-start; font: 600 12px var(--body); color: var(--muted); background: var(--sunk); border-radius: 6px; padding: 2px 7px; }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 120px), 1fr)); gap: 10px; }
+.thumb { display: flex; flex-direction: column; gap: 6px; }
+.thumb-img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: var(--sunk); }
+.mini-prevs { display: flex; gap: 8px; overflow-x: auto; }
+.mini-prevs:empty { display: none; }
+.mini-prev { width: 84px; height: 84px; flex: none; object-fit: cover; border-radius: 10px; background: var(--sunk); }

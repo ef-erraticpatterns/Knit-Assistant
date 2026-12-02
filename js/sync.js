@@ -1,6 +1,6 @@
 // Sync through a private GitHub repository the knitter owns.
 // knit-data.json holds projects, wishlist, stash and chat; files/ holds photos and PDFs.
-import { state, SYNC_COLS, cleanJson, hashStr, adoptSynced, getBlob, putBlob } from './store.js';
+import { state, SYNC_COLS, cleanJson, hashStr, adoptSynced, getBlob, putBlob, photosOf } from './store.js';
 
 const CFG = 'ka-sync';
 const BASE = 'ka-sync-base';
@@ -109,11 +109,11 @@ function merge(local, remote, base) {
 function blobIds(s) {
   const ids = new Set();
   s.projects.forEach(p => {
-    if (p.cover?.id) ids.add(p.cover.id);
+    photosOf(p).forEach(r => { if (r.id) ids.add(r.id); });
     if (p.pdfId) ids.add(p.pdfId);
     (p.patternPages || []).forEach(id => ids.add(id));
   });
-  s.wishlist.forEach(w => { if (w.image?.id) ids.add(w.image.id); });
+  s.wishlist.forEach(w => photosOf(w).forEach(r => { if (r.id) ids.add(r.id); }));
   return [...ids];
 }
 
