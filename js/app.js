@@ -1328,7 +1328,8 @@ function openSettings() {
       field('Model', model.sel), model.note),
     usageCard(),
     h('div', { class: 'card' }, h('h3', {}, 'Backup'),
-      h('p', { class: 'hint' }, 'Everything is saved on this phone. Export a backup now and then, and use it to move your projects to another device.'),
+      h('p', { class: 'hint' }, 'Your projects, photos and patterns are saved on this device and stay there when the app updates. A backup file includes all of them, PDFs too, so you never need to upload a pattern again.'),
+      storageLine(),
       h('button', { class: 'btn', onclick: async () => {
         const data = await exportBackup();
         const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })), download: `knit-assistant-backup-${now().slice(0, 10)}.json` });
@@ -1345,6 +1346,18 @@ function openSettings() {
         location.reload();
       } }, 'Get the latest version'),
       h('p', { class: 'hint small' }, 'Knit Assistant 2.0')));
+}
+
+// Ask the browser to protect our data from automatic clean-up, and say whether it agreed.
+function storageLine() {
+  const line = h('p', { class: 'hint small', style: 'margin:0' });
+  (async () => {
+    const kept = await navigator.storage?.persist?.().catch(() => false);
+    const est = await navigator.storage?.estimate?.().catch(() => null);
+    const mb = est?.usage ? ` Using ${Math.max(1, Math.round(est.usage / 1e6))} MB.` : '';
+    line.textContent = (kept ? 'This device has agreed to keep your data safe from automatic clean-up.' : 'Tip: use the app from its home-screen icon, so the iPad keeps your data safely.') + mb;
+  })();
+  return line;
 }
 
 // ── AI costs ────────────────────────────────────────────────────────────────
