@@ -1,9 +1,10 @@
 import {
   state, save, uid, STATUSES, project, putBlob, getBlob, delBlob, blobUrl, storePhoto,
-  migrateInlinePdfs, exportBackup, parseBackup, mergeBackup, setQuotaHandler,
+  migrateInlinePdfs, exportBackup, parseBackup, mergeBackup, setQuotaHandler, setSavedHandler,
 } from './store.js';
 import * as AI from './ai.js';
 import { GLOSSARY } from './glossary.js';
+import { syncCfg, setSyncCfg, syncNow, scheduleSync, syncStatus, onSyncStatus, setRemoteHandler, pauseSync, testConnection } from './sync.js';
 
 // ── DOM helpers ─────────────────────────────────────────────────────────────
 function h(tag, attrs, ...kids) {
@@ -115,9 +116,10 @@ function dropImage(ref) { if (ref?.id && !imageInUse(ref)) delBlob(ref.id); }
 
 // ── Sheet (bottom drawer) ───────────────────────────────────────────────────
 const sheetEl = document.getElementById('sheet');
-let sheetClose = null, sheetLocked = false;
+let sheetClose = null, sheetLocked = false, pendingRender = false;
 function openSheet(title, ...body) {
   sheetLocked = false;
+  sheetEl.classList.remove('full');
   const inner = h('div', { class: 'sheet-in' },
     h('div', { class: 'sheet-head' }, h('h2', {}, title), iconBtn('x', 'Close', closeSheet)), ...body);
   sheetEl.replaceChildren(inner);
@@ -132,7 +134,10 @@ function lockSheet(on) {
 function closeSheet() { if (sheetEl.open) sheetEl.close(); }
 sheetEl.addEventListener('cancel', e => { if (sheetLocked) e.preventDefault(); });
 sheetEl.addEventListener('click', e => { if (e.target === sheetEl && !sheetLocked) closeSheet(); });
-sheetEl.addEventListener('close', () => { const f = sheetClose; sheetClose = null; f?.(); });
+sheetEl.addEventListener('close', () => {
+  const f = sheetClose; sheetClose = null; f?.();
+  if (pendingRender && !sheetEl.open) { pendingRender = false; render(); }
+});
 
 function choose(title, text, options) {
   return new Promise(res => {
@@ -171,6 +176,8 @@ function render() {
   const keep = key === lastKey ? view.scrollTop : 0;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
   document.body.dataset.tab = ui.tab;
+  knitControls = null;
+  if (ui.tab !== 'knitting' && voice.on) stopVoice();
   const node = { wishlist: viewWishlist, projects: viewProjects, knitting: viewKnitting, glossary: viewGlossary, ask: viewAsk }[ui.tab]?.() || viewProjects();
   view.replaceChildren(node);
   view.scrollTop = keep;
@@ -401,6 +408,7 @@ function patternCard(p) {
         t || s.isComplete ? h('div', { class: 'bar' }, h('i', { class: s.isComplete ? 'done' : '', style: `width:${pct}%` })) : null);
     })),
     h('div', { class: 'row-btns' },
+      hasPattern(p) ? h('button', { class: 'btn small', onclick: () => viewPattern(p) }, 'View pattern') : null,
       h('button', { class: 'btn small', onclick: () => refixGuide(p) }, 'Refresh wording'),
       dangerBtn('Replace pattern', () => { p.guide = null; save(); render(); openWizard(p); }, 'btn small')));
 }
@@ -553,7 +561,10 @@ async function wakeLock(on) {
     } else if (!on && wl) { await wl.release(); wl = null; }
   } catch { wl = null; }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakeLock(ui.tab === 'knitting'); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { wakeLock(ui.tab === 'knitting'); syncNow(); }
+  else if (voice.on) stopVoice();
+});
 
 function pickProject() {
   const list = [...state.projects].sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9));
@@ -593,11 +604,13 @@ function bigCounter({ label, get, set, target, onChange }) {
     onChange?.(v, d);
   };
   paint();
-  return h('div', { class: 'counter' }, h('span', { class: 'lab' }, label), num,
+  const el = h('div', { class: 'counter' }, h('span', { class: 'lab' }, label), num,
     target ? h('div', { class: 'bar' }, fill) : null,
     h('div', { class: 'btns' },
-      h('button', { 'aria-label': 'Undo one', onclick: () => change(-1) }, '−'),
-      h('button', { class: 'plus', 'aria-label': 'Add one', onclick: () => change(1) }, '+ 1')));
+      h('button', { 'aria-label': 'Undo one', onclick: e => { e.currentTarget.blur(); change(-1); } }, '−'),
+      h('button', { class: 'plus', 'aria-label': 'Add one', onclick: e => { e.currentTarget.blur(); change(1); } }, '+ 1')));
+  el.change = change;
+  return el;
 }
 
 function miniCounter(c, list, owner) {
@@ -632,10 +645,14 @@ function counterForm(list, owner, c) {
 function countersOnly(p, awake) {
   if (!p.counters?.length) { p.counters = [{ id: uid(), label: 'Rows', value: 0 }]; save(); }
   const [main, ...rest] = p.counters;
+  const counter = bigCounter({ label: main.label, get: () => main.value || 0, set: v => { main.value = v; }, target: main.target });
+  knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1) };
   return h('div', { class: 'wrap' },
-    bigCounter({ label: main.label, get: () => main.value || 0, set: v => { main.value = v; }, target: main.target }),
+    counter,
     h('div', { class: 'minis' }, rest.map(c => miniCounter(c, p.counters, p)),
       h('button', { class: 'btn ghost', onclick: () => counterForm(p.counters, p) }, '+ Add a counter')),
+    handsFreeCard(),
+    hasPattern(p) ? h('button', { class: 'btn', onclick: () => viewPattern(p) }, 'View pattern') : null,
     awake,
     h('div', { class: 'card' }, h('h3', {}, 'Step-by-step help'),
       h('p', { class: 'hint' }, 'Add the pattern and each part gets its rows written out, with a counter that knows when the part is finished.'),
@@ -677,19 +694,28 @@ function guided(p, awake) {
       if (d > 0 && hasTarget && v >= Number(s.progress.target) && !s.isComplete) finishedPart(p, s);
     },
   });
+  const moveStep = d => {
+    const n = (s.instructions || []).length;
+    if (!n) return;
+    s.currentStep = Math.max(0, Math.min(n - 1, (s.currentStep || 0) + d));
+    save(); instrBox.replaceChildren(instrCard(p, s));
+  };
+  knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => moveStep(1), prev: () => moveStep(-1) };
 
   return h('div', { class: 'wrap' },
     strip,
     h('div', {},
       h('div', { class: 'title-row' }, h('h2', { style: 'margin:0;font:700 24px/1.15 var(--display)' }, s.title),
         h('span', { class: 'pill' }, `Part ${idx + 1} of ${secs.length}`)),
-      s.description ? h('p', { class: 'muted', style: 'margin:4px 0 0' }, s.description) : null),
+      s.description ? h('p', { class: 'muted', style: 'margin:4px 0 0' }, s.description) : null,
+      s.endStitchCount ? h('p', { class: 'small', style: 'margin:4px 0 0' }, 'Ends with ', h('b', {}, s.endStitchCount)) : null),
     s.isComplete ? h('div', { class: 'note v-safe' }, h('span', { class: 'nl' }, 'Done'), h('p', {}, 'You finished this part.')) : null,
     counter,
     h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s)),
       h('button', { class: 'btn ghost', onclick: () => counterForm(s.counters, s) }, '+ Add a counter')),
     (s.warnings || []).map(w => h('div', { class: 'warning' }, w)),
     instrBox,
+    hasPattern(p) ? h('button', { class: 'btn', onclick: () => viewPattern(p) }, 'View the original pattern') : null,
     allSteps(p, s),
     notesBlock(p, s),
     h('div', { class: 'row-btns' },
@@ -699,6 +725,7 @@ function guided(p, awake) {
         if (s.isComplete) { const next = secs.slice(idx + 1).find(x => !x.isComplete); if (next) g.currentId = next.id; }
         save(); render();
       } }, s.isComplete ? 'Mark not done' : 'Mark part done')),
+    handsFreeCard(),
     awake);
 }
 
@@ -707,7 +734,9 @@ async function finishedPart(p, s) {
   const secs = p.guide.sections;
   const next = secs.slice(secs.indexOf(s) + 1).find(x => !x.isComplete);
   const ok = await choose(`That’s all ${s.progress.target} ${unit}`,
-    `You’ve reached the end of “${s.title}”. If the pattern gives a stitch count, check it now.`,
+    s.endStitchCount
+      ? `You’ve reached the end of “${s.title}”. Count your stitches before moving on: you should have ${s.endStitchCount}.`
+      : `You’ve reached the end of “${s.title}”. If the pattern gives a stitch count, check it now.`,
     [{ label: next ? `Done, go to ${next.title}` : 'Done, that was the last part', value: true, cls: 'primary' },
       { label: 'Not yet', value: false }]);
   if (!ok) return;
@@ -716,6 +745,127 @@ async function finishedPart(p, s) {
   else toast('Every part is done. Time to block it!');
   save(); render();
 }
+
+// ── Pattern viewer ──────────────────────────────────────────────────────────
+const hasPattern = p => !!(p.pdfId || p.patternPages?.length || p.patternText);
+
+async function viewPattern(p) {
+  let z = Number(lsGet('ka-zoom')) || 1;
+  const pages = h('div', { class: 'pages', style: `width:${z * 100}%` });
+  const zoom = d => { z = Math.max(1, Math.min(3, z + d)); pages.style.width = `${z * 100}%`; lsSet('ka-zoom', String(z)); };
+  openSheet(p.guide?.patternName || p.name,
+    h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: () => zoom(-0.5) }, 'Smaller'), h('button', { class: 'btn small', onclick: () => zoom(0.5) }, 'Bigger')),
+    h('div', { class: 'viewer' }, pages));
+  sheetEl.classList.add('full');
+  const note = t => pages.append(h('p', { class: 'hint', style: 'padding:0 18px' }, t));
+  if (p.pdfId) {
+    const blob = await getBlob(p.pdfId).catch(() => null);
+    if (!blob) { note('The PDF isn’t on this device yet. If you use sync, it arrives shortly.'); }
+    else if (typeof pdfjsLib === 'undefined') { note('Opening PDFs needs an internet connection the first time.'); }
+    else {
+      try {
+        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+        for (let i = 1; i <= Math.min(pdf.numPages, 40); i++) {
+          if (!pages.isConnected) return;
+          const page = await pdf.getPage(i);
+          const vp = page.getViewport({ scale: 1 });
+          const v = page.getViewport({ scale: 1400 / vp.width });
+          const c = h('canvas', { width: Math.round(v.width), height: Math.round(v.height) });
+          await page.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+          const img = await new Promise(res => c.toBlob(b => res(h('img', { src: URL.createObjectURL(b), alt: `Page ${i}` })), 'image/jpeg', 0.85));
+          pages.append(img);
+        }
+      } catch { note('This PDF couldn’t be opened.'); }
+    }
+  } else if (p.patternPages?.length) {
+    for (const id of p.patternPages) {
+      const u = await blobUrl(id);
+      pages.append(u ? h('img', { src: u, alt: '' }) : h('p', { class: 'hint' }, 'A page photo hasn’t arrived on this device yet.'));
+    }
+  } else {
+    pages.append(h('pre', { class: 'pattern-text' }, p.patternText || 'No pattern saved for this project.'));
+  }
+}
+
+// ── Hands-free counting ─────────────────────────────────────────────────────
+let knitControls = null;
+const voice = { on: false, rec: null, idle: null };
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const words = w => new RegExp(`(?<!\\p{L})(?:${w})(?!\\p{L})`, 'iu');
+const CMD = {
+  stop: words('stop|stopp|aufhören'),
+  next: /(next|nächste[rn]?)\s+(step|schritt)/iu,
+  prev: /(previous|last|vorherige[rn]?|letzte[rn]?)\s+(step|schritt)/iu,
+  dec: words('back|undo|minus|zurück'),
+  inc: words('next|plus|row|round|done|weiter|nächste|reihe|runde|fertig'),
+};
+
+function voiceCommand(text) {
+  if (CMD.stop.test(text)) { stopVoice(); toast('Voice counting is off'); return; }
+  if (!knitControls) return;
+  if (CMD.next.test(text)) knitControls.next?.();
+  else if (CMD.prev.test(text)) knitControls.prev?.();
+  else if (CMD.dec.test(text)) knitControls.dec();
+  else if (CMD.inc.test(text)) knitControls.inc();
+  else return;
+  toast(`Heard “${text.trim()}”`);
+  resetVoiceIdle();
+}
+
+function resetVoiceIdle() {
+  clearTimeout(voice.idle);
+  voice.idle = setTimeout(() => { stopVoice(); toast('Voice counting switched off after 30 quiet minutes'); }, 30 * 60 * 1000);
+}
+
+function startVoice() {
+  if (!SR || voice.on) return;
+  const rec = new SR();
+  rec.lang = navigator.language || 'en-US';
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) voiceCommand(e.results[i][0].transcript);
+  };
+  rec.onerror = e => {
+    if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) {
+      stopVoice();
+      toast(e.error === 'audio-capture' ? 'No microphone was found.' : 'Microphone access was refused. You can allow it in the iPad’s Settings.');
+    }
+  };
+  // Safari stops listening after a pause; start again for as long as it's switched on.
+  rec.onend = () => { if (voice.on && voice.rec === rec) setTimeout(() => { if (voice.on && voice.rec === rec) try { rec.start(); } catch { /* already running */ } }, 300); };
+  voice.rec = rec; voice.on = true;
+  try { rec.start(); } catch { voice.on = false; voice.rec = null; toast('Voice counting couldn’t start here. Try it in Safari.'); }
+  resetVoiceIdle();
+  render();
+}
+
+function stopVoice() {
+  voice.on = false;
+  clearTimeout(voice.idle);
+  const rec = voice.rec; voice.rec = null;
+  try { rec?.abort(); } catch { /* already stopped */ }
+  if (ui.tab === 'knitting') render();
+}
+
+function handsFreeCard() {
+  return h('div', { class: 'card' }, h('h3', {}, 'Hands-free counting'),
+    SR ? h('button', { class: `btn ${voice.on ? 'rose' : ''}`, onclick: () => (voice.on ? stopVoice() : startVoice()) },
+      voice.on ? 'Listening. Tap to stop' : 'Count by voice') : null,
+    h('p', { class: 'hint' }, SR
+      ? 'Say “next” or “weiter” to add a row, “back” or “zurück” to undo, “next step” to move to the next instruction, and “stop” to switch off. It only listens while this is on.'
+      : 'Voice counting isn’t available in this browser. Try opening the app in Safari.'),
+    h('p', { class: 'hint' }, 'A Bluetooth page turner works too: its forward button adds a row, back takes one off.'));
+}
+
+document.addEventListener('keydown', e => {
+  if (ui.tab !== 'knitting' || !knitControls || sheetEl.open || e.metaKey || e.ctrlKey || e.altKey) return;
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  if (a?.tagName === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
+  if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter', 'MediaTrackNext'].includes(e.key)) { e.preventDefault(); knitControls.inc(); }
+  else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'MediaTrackPrevious'].includes(e.key)) { e.preventDefault(); knitControls.dec(); }
+});
 
 function termSheet(a) {
   const g = GLOSSARY.find(t => t.abbr.toLowerCase() === String(a.abbr).toLowerCase());
@@ -738,6 +888,7 @@ function instrCard(p, s) {
       s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
     it.highlight ? h('code', {}, it.highlight) : null,
     h('p', {}, it.plain || it.original),
+    it.stitchCount ? h('div', { class: 'count' }, 'Count check: you should have ', h('b', {}, it.stitchCount)) : null,
     it.original && it.original !== it.plain ? h('details', {}, h('summary', { class: 'small muted' }, 'Pattern wording'), h('p', { class: 'orig' }, it.original)) : null,
     it.abbreviations?.length ? h('div', { class: 'terms' }, it.abbreviations.map(a => h('button', { class: 'term', onclick: () => termSheet(a) }, a.abbr))) : null,
     list.length > 1 ? h('div', { class: 'stepnav' },
@@ -794,7 +945,7 @@ async function retrySection(p, s) {
   s._loading = true; render();
   try {
     const r = await AI.sectionInstructions(text, p.guide.sections, p.guide.sections.indexOf(s));
-    s.instructions = r.instructions; s.warnings = r.warnings; delete s.loadError;
+    s.instructions = r.instructions; s.warnings = r.warnings; s.endStitchCount = r.endStitchCount; delete s.loadError;
   } catch (e) { s.loadError = e.message; toast(e.message); }
   s._loading = false; save(); render();
 }
@@ -828,7 +979,8 @@ function openWizard(p) {
   const photos = h('input', { type: 'file', accept: 'image/*', multiple: true });
   pdf.addEventListener('change', () => pdf.files[0] && readPattern(p, async ui2 => {
     const blob = pdf.files[0];
-    p.pdfId = await putBlob('pdf-' + p.id, blob).catch(() => null);
+    clearPatternFiles(p);
+    p.pdfId = await putBlob(`pdf-${p.id}-${uid()}`, blob).catch(() => null);
     ui2.set('Reading the PDF…', 10);
     let text = await AI.pdfText(blob).catch(() => '');
     if (text.length < 200) {
@@ -841,7 +993,11 @@ function openWizard(p) {
   photos.addEventListener('change', () => photos.files.length && readPattern(p, async ui2 => {
     const files = [...photos.files].slice(0, 10);
     const urls = [];
-    for (const f of files) urls.push(await AI.fileToJpegDataUrl(f));
+    clearPatternFiles(p);
+    for (const f of files) {
+      urls.push(await AI.fileToJpegDataUrl(f));
+      try { p.patternPages.push((await storePhoto(f, 2200, `page-${p.id}-${uid()}`)).id); } catch { /* reading still works */ }
+    }
     return AI.transcribeImages(urls, (i, n) => ui2.set(`Reading photo ${i} of ${n}…`, 10 + Math.round(i / n * 25)));
   }));
   openSheet('Add your pattern',
@@ -858,12 +1014,19 @@ function pasteStep(p) {
     h('button', { class: 'btn primary wide', onclick: () => {
       const text = ta.value.trim();
       if (text.length < 80) { ta.focus(); return; }
-      readPattern(p, async () => text.slice(0, 24000));
+      readPattern(p, async () => { clearPatternFiles(p); p.patternSource = text.slice(0, 24000); return p.patternSource; });
     } }, 'Read pattern'));
+}
+
+function clearPatternFiles(p) {
+  if (p.pdfId) delBlob(p.pdfId);
+  (p.patternPages || []).forEach(id => delBlob(id));
+  p.pdfId = null; p.patternPages = []; delete p.patternSource;
 }
 
 async function readPattern(p, getText) {
   const prog = progressView('Reading your pattern');
+  pauseSync(true);
   try {
     const text = await getText(prog);
     if (!text || text.trim().length < 80) throw new Error('I couldn’t find any pattern text in that. Try photos of the pages instead.');
@@ -873,7 +1036,7 @@ async function readPattern(p, getText) {
     if (meta.patternName && /^(new project|untitled)$/i.test(p.name)) p.name = meta.patternName;
     lockSheet(false);
     questionsStep(p, text, meta);
-  } catch (e) { wizardError(p, e.message); }
+  } catch (e) { wizardError(p, e.message); } finally { pauseSync(false); }
 }
 
 function questionsStep(p, text, meta) {
@@ -901,6 +1064,7 @@ function questionsStep(p, text, meta) {
 
 async function buildGuide(p, text, answers) {
   const prog = progressView('Writing your guide');
+  pauseSync(true);
   try {
     prog.set('Mapping every part of the pattern…', 5);
     const plan = await AI.planSections(text, answers);
@@ -912,7 +1076,7 @@ async function buildGuide(p, text, answers) {
       prog.set(`Part ${i + 1} of ${n}`, 5 + Math.round(i / n * 95), s.title);
       try {
         const r = await AI.sectionInstructions(text, plan.sections, i);
-        s.instructions = r.instructions; s.warnings = r.warnings;
+        s.instructions = r.instructions; s.warnings = r.warnings; s.endStitchCount = r.endStitchCount;
       } catch (e) { s.loadError = e.message; failed++; }
       save();
     }
@@ -925,7 +1089,7 @@ async function buildGuide(p, text, answers) {
       failed ? h('div', { class: 'warning' }, `${failed} ${failed === 1 ? 'part' : 'parts'} didn’t load. Open them in Knitting and tap Try again.`) : null,
       h('button', { class: 'btn primary wide', onclick: () => { closeSheet(); knit(p); } }, 'Start knitting'));
     render();
-  } catch (e) { wizardError(p, e.message); }
+  } catch (e) { wizardError(p, e.message); } finally { pauseSync(false); }
 }
 
 async function refixGuide(p) {
@@ -934,21 +1098,23 @@ async function refixGuide(p) {
   if (!ok) return;
   if (!AI.getKey()) { openSettings(); return; }
   const prog = progressView('Refreshing your guide');
+  pauseSync(true);
   let text = p.patternText || '';
   if (p.pdfId) {
     const blob = await getBlob(p.pdfId).catch(() => null);
     const fresh = blob ? await AI.pdfText(blob).catch(() => '') : '';
     if (fresh.length > 200) { text = fresh; p.patternText = fresh; }
   }
-  if (!text) { wizardError(p, 'No pattern text is saved for this project. Use Replace pattern instead.'); return; }
+  if (!text) { pauseSync(false); wizardError(p, 'No pattern text is saved for this project. Use Replace pattern instead.'); return; }
   const secs = p.guide.sections;
   let failed = 0;
   for (let i = 0; i < secs.length; i++) {
     prog.set(`Part ${i + 1} of ${secs.length}`, Math.round(i / secs.length * 100), secs[i].title);
-    try { const r = await AI.sectionInstructions(text, secs, i); secs[i].instructions = r.instructions; secs[i].warnings = r.warnings; delete secs[i].loadError; }
+    try { const r = await AI.sectionInstructions(text, secs, i); Object.assign(secs[i], { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount }); delete secs[i].loadError; }
     catch { failed++; }
     save();
   }
+  pauseSync(false);
   lockSheet(false); closeSheet(); render();
   toast(failed ? `Refreshed, but ${failed} parts kept their old wording.` : 'Wording refreshed. Your progress is kept.');
 }
@@ -1065,6 +1231,7 @@ function openSettings() {
   file.addEventListener('change', async () => { if (file.files[0]) doImport(await file.files[0].text()); });
 
   openSheet('Settings',
+    syncCard(),
     h('div', { class: 'card' }, h('h3', {}, 'AI'),
       field('OpenRouter key', keyInput),
       h('div', { class: 'row-btns' },
@@ -1091,7 +1258,64 @@ function openSettings() {
       h('p', { class: 'hint small' }, 'Knit Assistant 2.0')));
 }
 
+// ── Sync settings ───────────────────────────────────────────────────────────
+let syncLine = null;
+function syncText(st) {
+  if (st.state === 'syncing') return 'Syncing…';
+  if (st.state === 'error') return `Not synced: ${st.error}`;
+  if (st.at) return `Last synced at ${new Date(st.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  return 'Not synced yet';
+}
+onSyncStatus(st => { if (syncLine?.isConnected) syncLine.textContent = syncText(st); });
+
+function syncCard() {
+  const cfg = syncCfg();
+  if (cfg) {
+    syncLine = h('p', { class: 'hint', style: 'margin:0' }, syncText(syncStatus()));
+    return h('div', { class: 'card' }, h('h3', {}, 'Sync between devices'),
+      h('p', { class: 'hint', style: 'margin:0' }, `Saving to the private repository ${cfg.repo}.`), syncLine,
+      h('div', { class: 'row-btns' },
+        h('button', { class: 'btn small primary', onclick: () => syncNow() }, 'Sync now'),
+        dangerBtn('Stop syncing on this device', () => { setSyncCfg(null); openSettings(); })));
+  }
+  const repo = h('input', { value: 'ef-erraticpatterns/knit-data', autocapitalize: 'off', autocorrect: 'off' });
+  const token = h('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off' });
+  const msg = h('p', { class: 'hint small', style: 'margin:0' });
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  return h('div', { class: 'card' }, h('h3', {}, 'Sync between devices'),
+    h('p', { class: 'hint', style: 'margin:0' }, 'Keep your iPhone and iPad in step, photos and PDFs included. Your data is saved in a private GitHub repository that only you can see.'),
+    h('details', {}, h('summary', { class: 'small', style: 'cursor:pointer;font-weight:600;color:var(--blue)' }, 'How to set it up (once)'),
+      h('ol', { class: 'small', style: 'padding-left:20px;margin:8px 0 0;display:flex;flex-direction:column;gap:6px' },
+        h('li', {}, 'Go to ', link('https://github.com/new', 'github.com/new'), '. Name the repository ', h('b', {}, 'knit-data'), ', choose ', h('b', {}, 'Private'), ', and create it.'),
+        h('li', {}, 'Go to ', link('https://github.com/settings/personal-access-tokens/new', 'GitHub’s new token page'), '. Under Repository access choose ', h('b', {}, 'Only select repositories'), ' and pick knit-data. Under Permissions, set ', h('b', {}, 'Contents'), ' to ', h('b', {}, 'Read and write'), '. Generate the token and copy it.'),
+        h('li', {}, 'Paste it below and tap Connect. Do the same on your other device with the same token.'))),
+    field('Repository', repo), field('Token', token), msg,
+    h('button', { class: 'btn primary', onclick: async e => {
+      const b = e.currentTarget;
+      const r = repo.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
+      if (!/^[\w.-]+\/[\w.-]+$/.test(r)) { msg.textContent = 'Write it as owner/name, like ef-erraticpatterns/knit-data.'; return; }
+      if (!token.value.trim()) { token.focus(); return; }
+      b.disabled = true; msg.textContent = 'Checking…';
+      try {
+        await testConnection(r, token.value.trim());
+        setSyncCfg({ repo: r, token: token.value.trim() });
+        await syncNow();
+        toast('Sync is on'); openSettings();
+      } catch (err) { msg.textContent = err.message; b.disabled = false; }
+    } }, 'Connect'));
+}
+
 // ── Start ───────────────────────────────────────────────────────────────────
+setSavedHandler(() => scheduleSync());
+setRemoteHandler(() => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  if (sheetEl.open || typing) pendingRender = true; else render();
+});
+document.addEventListener('focusout', () => setTimeout(() => {
+  if (pendingRender && !sheetEl.open && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) { pendingRender = false; render(); }
+}, 300));
+setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);
 navigator.storage?.persist?.().catch(() => {});
 migrateInlinePdfs().catch(() => {});
 render();
+syncNow();

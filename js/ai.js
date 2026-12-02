@@ -205,6 +205,8 @@ WRITING RULES:
 - For every row or round with a stitch pattern, add a "highlight" with the exact notation, starting with the row or round number when there is one (e.g. "Row 1: k2, p2 to end").
 - Keep the exact pattern wording in "original". Write a friendly version in "plain".
 - Include every abbreviation used with a clear beginner explanation.
+- Whenever the pattern states how many stitches should be on the needles after a row or round (e.g. "(96 sts)", "you now have 120 stitches", "72 sts rem"), put that number in that instruction's "stitchCount" as a short phrase like "96 sts". Use the knitter's chosen size. Never invent a count the pattern doesn't give.
+- In "endStitchCount", give the stitch count at the end of this section if the pattern states it, otherwise an empty string.
 - In "warnings", list 1–2 short sentences about common beginner mistakes or tricky moments specific to THIS section. Keep each warning under 15 words. Use an empty array if nothing is especially tricky.
 
 Return ONLY valid JSON for this one section:
@@ -215,9 +217,11 @@ Return ONLY valid JSON for this one section:
       "original": "exact text from pattern",
       "plain": "friendly plain-English for a beginner",
       "highlight": "Row 1: k2, p2 repeat to end",
+      "stitchCount": "",
       "abbreviations": [{"abbr": "k2", "meaning": "Knit 2 stitches — insert needle, wrap yarn, pull through"}]
     }
   ],
+  "endStitchCount": "96 sts",
   "warnings": ["Don't pull too tight — you need room to insert the needle on the next row"]
 }
 
@@ -230,7 +234,7 @@ ${text.slice(0, 24000)}`,
   );
   const result = parseJson(raw);
   if (!result?.instructions?.length) throw new Error('No instructions came back for this section.');
-  return { instructions: result.instructions, warnings: result.warnings || [] };
+  return { instructions: result.instructions, warnings: result.warnings || [], endStitchCount: result.endStitchCount || '' };
 }
 
 export async function adviseDeviation(project, s, userText) {

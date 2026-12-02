@@ -46,16 +46,58 @@ export let state = (() => {
   return blank();
 })();
 
+// Each synced item gets a `_t` stamp when its content changes, so sync can pick the newer side.
+export const SYNC_COLS = ['projects', 'wishlist', 'stash'];
+export const cleanJson = x => JSON.stringify(x, (k, v) => (k.startsWith('_') || k === 'pdfData' ? undefined : v));
+export function hashStr(s) {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(36) + '.' + s.length;
+}
+let lastHashes = new Map();
+function snapshotHashes() {
+  lastHashes = new Map();
+  SYNC_COLS.forEach(c => state[c].forEach(x => lastHashes.set(`${c}:${x.id}`, hashStr(cleanJson(x)))));
+  lastHashes.set('chat', hashStr(cleanJson(state.chat)));
+}
+function stampChanges() {
+  const t = Date.now();
+  SYNC_COLS.forEach(c => state[c].forEach(x => {
+    const k = `${c}:${x.id}`, hsh = hashStr(cleanJson(x));
+    if (lastHashes.get(k) !== hsh) { x._t = t; lastHashes.set(k, hsh); }
+  }));
+  const ch = hashStr(cleanJson(state.chat));
+  if (lastHashes.get('chat') !== ch) { state._chatT = t; lastHashes.set('chat', ch); }
+}
+snapshotHashes();
+
 let onQuota = () => {};
 export function setQuotaHandler(fn) { onQuota = fn; }
+let onSaved = () => {};
+export function setSavedHandler(fn) { onSaved = fn; }
 
-export function save() {
-  state.updatedAt = Date.now();
+function write() {
   try { localStorage.setItem(KEY, JSON.stringify(state, (k, v) => (k === 'pdfData' ? undefined : v))); }
   catch (e) { if (e.name === 'QuotaExceededError') onQuota(); }
 }
 
-export function replaceState(next) { state = normalise(next); save(); }
+export function save() {
+  state.updatedAt = Date.now();
+  stampChanges();
+  write();
+  onSaved();
+}
+
+export function replaceState(next) { state = normalise(next); snapshotHashes(); save(); }
+
+// Take merged data from sync without marking it as a local change.
+export function adoptSynced(next) {
+  SYNC_COLS.forEach(c => { state[c] = next[c].map(x => (x.guide ? migrateProject(x) : x)); });
+  state.chat = next.chat; state._chatT = next._chatT;
+  if (state.activeId && !state.projects.some(p => p.id === state.activeId)) state.activeId = null;
+  snapshotHashes();
+  write();
+}
 
 export const project = id => state.projects.find(p => p.id === id);
 
@@ -118,16 +160,15 @@ export async function migrateInlinePdfs() {
 }
 
 // Shrink a photo to phone size before storing it.
-export async function storePhoto(file) {
+export async function storePhoto(file, max = 1400, id = 'img-' + uid()) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-    const scale = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight));
+    const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement('canvas');
     c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.84));
-    const id = 'img-' + uid();
     await putBlob(id, blob || file);
     return { id };
   } finally { URL.revokeObjectURL(url); }
