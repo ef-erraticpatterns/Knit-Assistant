@@ -34,6 +34,7 @@ const ICONS = {
   swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
   send: '<path d="M4 12l16-8-6 16-2-7z"/>',
   focus: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   gear: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
@@ -923,7 +924,7 @@ function guided(p, awake) {
     s.currentStep = Math.max(0, Math.min(n - 1, (s.currentStep || 0) + d));
     save(); refresh();
   };
-  const refresh = () => { instrBox.replaceChildren(instrCard(p, s, move)); nextBox.replaceChildren(nextPreview(p, s)); };
+  const refresh = () => { instrBox.replaceChildren(instrCard(p, s, move)); nextBox.replaceChildren(...[nextPreview(p, s)].filter(Boolean)); };
   refresh();
 
   // One thin segment per part: filled when done, accent for the part you're on.
@@ -967,6 +968,7 @@ function guided(p, awake) {
     h('div', { class: 'tools' },
       tool('Focus', () => setFocus(true)),
       tool('Overview', () => overview(p)),
+      tool('Videos', () => videosSheet(p, s, (s.instructions || [])[Math.min(s.currentStep || 0, Math.max(0, (s.instructions || []).length - 1))])),
       hasPattern(p) ? tool('Pattern', () => viewPattern(p, { sectionId: s.id, step: Math.min(s.currentStep || 0, Math.max(0, (s.instructions || []).length - 1)) })) : null,
       tool(noteCount ? `Notes (${noteCount})` : 'Notes', () => { ui.notesOpen = !ui.notesOpen; render(); }, ui.notesOpen),
       tool('Ask', () => { ui.askProject = p.id; ui.askSection = s.id; ui.draft = `I'm on “${s.title}”. `; go('ask'); }),
@@ -1282,26 +1284,95 @@ function designerVideos(p) {
   return list;
 }
 
-function videosFor(p, m) {
+// Words that say nothing about which part of a pattern a designer video is about.
+const VIDEO_FILLER = new Set(['video', 'videos', 'tutorial', 'tutorials', 'entire', 'whole', 'full', 'process', 'knitting', 'stitch', 'stitches', 'with', 'your', 'part']);
+const titleWords = t => String(t || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !VIDEO_FILLER.has(w));
+const isTutorial = v => /tutorial|process/i.test(v.title);
+
+// Designer videos about a part of the pattern, e.g. "Seaming tutorial" for "Seaming the slippers".
+function partVideos(p, s) {
+  if (!s) return [];
+  const sec = `${s.title} ${s.description || ''}`.toLowerCase();
+  return designerVideos(p).filter(v => titleWords(v.title).some(w => sec.includes(w)));
+}
+
+function videosFor(p, m, s) {
   const key = moveKey(m.abbr);
-  const mine = (state.tutorials.find(t => t.id === key)?.links || []);
+  const t = state.tutorials.find(x => x.id === key);
+  const mine = t?.links || [];
+  const all = designerVideos(p);
+  // The knitter's own choice for this move in this pattern wins over matching.
+  const picked = p && t?.pick?.[p.id];
+  if (picked) return { mine, designer: all.filter(v => picked.includes(v.url)) };
   const words = String(m.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
-  const designer = designerVideos(p).filter(v => {
+  const byName = all.filter(v => {
     const toks = v.title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
     const hitAbbr = key.length >= 4 ? moveKey(v.title).includes(key) : toks.includes(key);
     return hitAbbr || (words.length > 0 && words.every(w => toks.includes(w)));
   });
-  return { mine, designer };
+  // The designer's own tutorial for this part of the pattern comes before general demos.
+  const forPart = m.kind === 'Technique' ? partVideos(p, s).filter(isTutorial) : [];
+  return { mine, designer: [...forPart, ...byName.filter(v => !forPart.includes(v))] };
 }
 
-function videoLinks(p, m) {
-  const { mine, designer } = videosFor(p, m);
+function videoLinks(p, m, s) {
+  const { mine, designer } = videosFor(p, m, s);
   const q = encodeURIComponent(`how to knit ${m.name || m.abbr}`);
   return h('div', { class: 'vids' },
-    designer.map(v => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, `Designer’s video: ${v.title}`)),
+    designer.map(v => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, `Designer: ${v.title}`)),
     mine.map((v, i) => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, v.title || (mine.length > 1 ? `My video ${i + 1}` : 'My video'))),
+    p && designerVideos(p).length ? h('button', { class: 'link-btn muted', onclick: () => chooseVideos(p, m, s) }, 'Choose videos') : null,
     h('button', { class: 'link-btn muted', onclick: () => addVideo(m) }, mine.length ? 'Add another' : 'Add a video'),
     h('a', { class: 'link-btn muted', href: `https://www.youtube.com/results?search_query=${q}`, target: '_blank', rel: 'noopener' }, 'Search YouTube'));
+}
+
+function chooseVideos(p, m, s) {
+  const key = moveKey(m.abbr);
+  const shown = new Set(videosFor(p, m, s).designer.map(v => v.url));
+  const rows = designerVideos(p).map(v => {
+    const cb = h('input', { type: 'checkbox', checked: shown.has(v.url) });
+    return { v, cb, el: h('label', { class: 'pick-row' }, cb, h('span', {}, h('b', {}, v.title), h('small', {}, isTutorial(v) ? 'The designer’s own tutorial' : 'Linked in the pattern'))) };
+  });
+  const entry = () => {
+    let t = state.tutorials.find(x => x.id === key);
+    if (!t) { t = { id: key, abbr: m.abbr, links: [] }; state.tutorials.push(t); }
+    return t;
+  };
+  openSheet(`Videos for ${m.name || m.abbr}`,
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Tick the pattern’s videos to show for this move in this project.'),
+    h('div', { class: 'pick-list' }, rows.map(r => r.el)),
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn primary', onclick: () => {
+        const t = entry();
+        t.pick = { ...(t.pick || {}), [p.id]: rows.filter(r => r.cb.checked).map(r => r.v.url) };
+        save(); closeSheet(); render(); toast('Videos saved');
+      } }, 'Save'),
+      h('button', { class: 'btn', onclick: () => {
+        const t = state.tutorials.find(x => x.id === key);
+        if (t?.pick) { delete t.pick[p.id]; if (!Object.keys(t.pick).length) delete t.pick; }
+        if (t && !t.links.length && !t.pick) state.tutorials = state.tutorials.filter(x => x !== t);
+        save(); closeSheet(); render();
+      } }, 'Back to automatic'),
+      h('button', { class: 'btn', onclick: () => addVideo(m) }, 'Add my own')));
+}
+
+// Several videos: a short list to choose from; one video: play it straight away.
+function playVideos(title, vids, m) {
+  if (vids.length === 1) { watchVideo(vids[0], m); return; }
+  openSheet(title, h('div', { class: 'vid-list' }, vids.map(v =>
+    h('button', { class: 'vid-row', onclick: () => watchVideo(v, m) }, h('b', {}, v.title || 'My video'),
+      h('small', {}, v.designer ? (isTutorial(v) ? 'The designer’s own tutorial' : 'Linked in the pattern') : 'Your video')))));
+}
+
+function videosSheet(p, s, it) {
+  const moves = it ? movesIn(it) : [];
+  openSheet('Videos',
+    moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'For this step'),
+      moves.map(m => h('div', { class: 'move' }, h('div', { class: 'move-head' }, ...moveTitle(m)), videoLinks(p, m, s)))) : null,
+    designerVideos(p).length ? h('div', {}, h('span', { class: 'step-label' }, 'All the designer’s videos'),
+      h('div', { class: 'vid-list' }, designerVideos(p).map(v => h('button', { class: 'vid-row', onclick: () => watchVideo(v) }, h('b', {}, v.title),
+        h('small', {}, isTutorial(v) ? 'The designer’s own tutorial' : 'Linked in the pattern'))))) : null,
+    !moves.length && !designerVideos(p).length ? h('p', { class: 'hint muted', style: 'margin:0' }, 'This step has no special moves, and the pattern has no video links. Look up any move in the Glossary to add a video.') : null);
 }
 
 function embedFor(url) {
@@ -1445,8 +1516,12 @@ const MOVE_KIND = [
 ];
 const escRe = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// "ssk · Slip, Slip, Knit", but just "Kitchener Stitch" when the name already starts with the term.
+const moveTitle = m => (m.name && m.name.toLowerCase().startsWith(m.abbr.toLowerCase())
+  ? [h('b', {}, m.name)] : [h('b', {}, m.abbr), m.name ? h('span', { class: 'move-name' }, m.name) : null]);
+
 function movesIn(it) {
-  const text = `${it.original || ''} ${it.highlight || ''}`;
+  const text = `${it.original || ''} ${it.highlight || ''} ${it.plain || ''}`;
   const found = new Map();
   for (const a of it.abbreviations || []) if (a?.abbr) found.set(a.abbr.trim().toLowerCase(), { abbr: a.abbr.trim(), meaning: a.meaning });
   // Fill gaps from the glossary when the AI didn't list a move that the pattern line uses.
@@ -1475,6 +1550,12 @@ function instrCard(p, s, move) {
   const unit = s.progress?.label || 'rows';
   const pat = it.original || it.highlight || '';
   const moves = movesIn(it);
+  const withVids = moves.map(m => ({ m, v: videosFor(p, m, s) })).map(x => ({ m: x.m, vids: [...x.v.designer, ...x.v.mine] })).filter(x => x.vids.length);
+  const partOnly = partVideos(p, s).filter(isTutorial).filter(v => !withVids.some(x => x.vids.includes(v)));
+  const watchRow = withVids.length || partOnly.length ? h('div', { class: 'watch-row' }, h('span', { class: 'step-label' }, 'Watch how'),
+    h('div', { class: 'watch-btns' },
+      withVids.map(x => h('button', { class: 'watch-btn', onclick: () => playVideos(`Videos for ${x.m.name || x.m.abbr}`, x.vids, x.m) }, icon('play'), x.m.name || x.m.abbr)),
+      partOnly.map(v => h('button', { class: 'watch-btn', onclick: () => watchVideo(v) }, icon('play'), v.title)))) : null;
   const card = h('div', { class: 'step' },
     h('div', { class: 'step-top' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
       s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
@@ -1483,13 +1564,14 @@ function instrCard(p, s, move) {
       h('div', { class: 'step-label-row' }, h('span', { class: 'step-label' }, 'Pattern'),
         hasPattern(p) ? h('button', { class: 'link-btn', onclick: () => viewPattern(p, { sectionId: s.id, step: i }) }, 'Show in pattern') : null),
       h('p', {}, pat)) : null,
+    watchRow,
     it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, it.stitchCount)) : null,
     moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'How to work the moves'),
       moves.map(m => h('div', { class: 'move' },
-        h('div', { class: 'move-head' }, h('b', {}, m.abbr), m.name ? h('span', { class: 'move-name' }, m.name) : null,
+        h('div', { class: 'move-head' }, ...moveTitle(m),
           h('span', { class: `move-kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind.toLowerCase()} ${m.delta}` : m.kind.toLowerCase())),
         m.meaning ? h('p', {}, m.meaning) : null,
-        videoLinks(p, m)))) : null,
+        videoLinks(p, m, s)))) : null,
     list.length > 1 ? h('div', { class: 'stepnav' },
       h('button', { class: 'nav-btn', disabled: i === 0, onclick: () => move(-1) }, '← Previous'),
       h('button', { class: 'nav-btn primary', disabled: i === list.length - 1, onclick: () => move(1) }, 'Next step →')) : null);

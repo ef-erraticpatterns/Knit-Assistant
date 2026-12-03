@@ -383,3 +383,12 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .vid-row:first-child { border-top: 0; }
 .vid-row small { color: var(--muted); overflow-wrap: anywhere; }
 .gl-item .vids { margin-top: 8px; }
+.watch-row { display: flex; flex-direction: column; gap: 2px; }
+.watch-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.watch-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 8px 14px 8px 10px; font: 600 15px var(--body); color: var(--ink); }
+.watch-btn .ico { width: 16px; height: 16px; color: var(--blue); fill: var(--blue); stroke: none; }
+.pick-list { display: flex; flex-direction: column; }
+.pick-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.pick-row:first-child { border-top: 0; }
+.pick-row input { width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--blue); flex: none; }
+.pick-row small { display: block; color: var(--muted); font-size: 13px; }
