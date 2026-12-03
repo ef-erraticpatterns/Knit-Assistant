@@ -555,6 +555,7 @@ function patternCard(p) {
     h('div', { class: 'row-btns' },
       h('button', { class: 'btn small', onclick: () => overview(p) }, 'Overview'),
       hasPattern(p) ? h('button', { class: 'btn small', onclick: () => viewPattern(p) }, 'View pattern') : null,
+      designerVideos(p).length ? h('button', { class: 'btn small', onclick: () => designerVideoList(p) }, `Designer’s videos (${designerVideos(p).length})`) : null,
       h('button', { class: 'btn small', onclick: () => refixGuide(p) }, 'Refresh wording'),
       dangerBtn('Replace pattern', () => { p.guide = null; save(); render(); openWizard(p); }, 'btn small')));
 }
@@ -1256,6 +1257,102 @@ async function viewPattern(p, target) {
   }
 }
 
+// ── Tutorial videos ─────────────────────────────────────────────────────────
+// The knitter's own videos are saved per move and shared by every project; the designer's
+// come from links in the pattern text ("K2tog and ssk: https://youtube…").
+const VIDEO_HOST = /(youtube\.com|youtu\.be|tiktok\.com|vimeo\.com|instagram\.com)/i;
+const moveKey = a => String(a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const videoCache = new Map();
+
+function designerVideos(p) {
+  const text = p?.patternText || '';
+  if (!text) return [];
+  if (videoCache.get(p.id)?.text === text) return videoCache.get(p.id).list;
+  const list = [];
+  for (const m of text.matchAll(/([^:\n]{3,120}):\s*(https?:\/\/[^\s)<>]+)/g)) {
+    const url = m[2].replace(/[.,;]+$/, '');
+    if (!VIDEO_HOST.test(url) || list.some(v => v.url === url)) continue;
+    // Keep only the label right before the link: from its last capitalised word.
+    const words = m[1].trim().split(/\s+/);
+    let start = 0;
+    for (let i = words.length - 1; i >= 0; i--) if (/^[A-Z]/.test(words[i])) { start = i; break; }
+    list.push({ title: words.slice(start).join(' '), url, designer: true });
+  }
+  videoCache.set(p.id, { text, list });
+  return list;
+}
+
+function videosFor(p, m) {
+  const key = moveKey(m.abbr);
+  const mine = (state.tutorials.find(t => t.id === key)?.links || []);
+  const words = String(m.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+  const designer = designerVideos(p).filter(v => {
+    const toks = v.title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const hitAbbr = key.length >= 4 ? moveKey(v.title).includes(key) : toks.includes(key);
+    return hitAbbr || (words.length > 0 && words.every(w => toks.includes(w)));
+  });
+  return { mine, designer };
+}
+
+function videoLinks(p, m) {
+  const { mine, designer } = videosFor(p, m);
+  const q = encodeURIComponent(`how to knit ${m.name || m.abbr}`);
+  return h('div', { class: 'vids' },
+    designer.map(v => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, `Designer’s video: ${v.title}`)),
+    mine.map((v, i) => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, v.title || (mine.length > 1 ? `My video ${i + 1}` : 'My video'))),
+    h('button', { class: 'link-btn muted', onclick: () => addVideo(m) }, mine.length ? 'Add another' : 'Add a video'),
+    h('a', { class: 'link-btn muted', href: `https://www.youtube.com/results?search_query=${q}`, target: '_blank', rel: 'noopener' }, 'Search YouTube'));
+}
+
+function embedFor(url) {
+  const yt = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/i);
+  if (yt) return { src: `https://www.youtube-nocookie.com/embed/${yt[1]}?playsinline=1&rel=0`, tall: /shorts\//i.test(url) };
+  const tt = url.match(/tiktok\.com\/.*\/video\/(\d+)/i);
+  if (tt) return { src: `https://www.tiktok.com/embed/v2/${tt[1]}`, tall: true };
+  return null;
+}
+
+function watchVideo(v, m) {
+  const e = embedFor(v.url);
+  const isMine = !v.designer && m;
+  openSheet(v.title || m?.name || 'Video',
+    e ? h('div', { class: `video${e.tall ? ' tall' : ''}` }, h('iframe', {
+      src: e.src, title: v.title || 'Tutorial video', allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+      allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
+    })) : h('p', { class: 'hint', style: 'margin:0' }, 'This video can’t play inside the app. Open it below.'),
+    h('div', { class: 'row-btns' },
+      h('a', { class: 'btn small', href: v.url, target: '_blank', rel: 'noopener' }, /tiktok/i.test(v.url) ? 'Open in TikTok' : /youtu/i.test(v.url) ? 'Open in YouTube' : 'Open video'),
+      isMine ? dangerBtn('Remove this video', () => {
+        const t = state.tutorials.find(x => x.id === moveKey(m.abbr));
+        if (t) { t.links = t.links.filter(l => l.url !== v.url); if (!t.links.length) state.tutorials = state.tutorials.filter(x => x !== t); }
+        save(); closeSheet(); render();
+      }) : null),
+    v.designer ? h('p', { class: 'hint small muted', style: 'margin:0' }, 'From the links in your pattern.') : null);
+}
+
+function addVideo(m) {
+  const url = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://www.youtube.com/watch?v=…' });
+  const title = h('input', { placeholder: `e.g. ${m.name || m.abbr} slow motion` });
+  const msg = h('p', { class: 'hint small', style: 'margin:0' });
+  openSheet(`Video for ${m.abbr}`,
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Paste a YouTube or TikTok link. It’s saved for this move in every project and in the Glossary.'),
+    h('div', { class: 'form' }, field('Link', url), field('Name (optional)', title), msg,
+      h('button', { class: 'btn primary wide', onclick: () => {
+        const u = (url.value.trim().match(/https?:\/\/\S+/) || [''])[0];
+        if (!safeUrl(u)) { msg.textContent = 'Paste a link that starts with https://'; url.focus(); return; }
+        const key = moveKey(m.abbr);
+        let t = state.tutorials.find(x => x.id === key);
+        if (!t) { t = { id: key, abbr: m.abbr, links: [] }; state.tutorials.push(t); }
+        if (!t.links.some(l => l.url === u)) t.links.push({ url: u, title: title.value.trim() });
+        save(); closeSheet(); render(); toast('Video saved');
+      } }, 'Save video')));
+}
+
+function designerVideoList(p) {
+  openSheet('Designer’s videos', h('div', { class: 'vid-list' }, designerVideos(p).map(v =>
+    h('button', { class: 'vid-row', onclick: () => watchVideo(v) }, h('b', {}, v.title), h('small', {}, v.url.replace(/^https?:\/\/(www\.)?/, ''))))));
+}
+
 // ── Hands-free counting ─────────────────────────────────────────────────────
 let knitControls = null;
 const voice = { on: false, rec: null, idle: null };
@@ -1358,7 +1455,9 @@ function movesIn(it) {
     if (found.has(k) || BASIC_MOVE.test(g.abbr) || NOT_A_MOVE.test(g.abbr)) continue;
     if (new RegExp(`(?<![\\p{L}\\d])${escRe(g.abbr)}(?![\\p{L}\\d])`, 'iu').test(text)) found.set(k, { abbr: g.abbr, meaning: g.desc });
   }
-  return [...found.values()].filter(m => !BASIC_MOVE.test(m.abbr) && !NOT_A_MOVE.test(m.abbr)).map(m => {
+  const low = text.toLowerCase();
+  const pos = m => { const i = low.indexOf(m.abbr.toLowerCase()); return i === -1 ? Infinity : i; };
+  return [...found.values()].filter(m => !BASIC_MOVE.test(m.abbr) && !NOT_A_MOVE.test(m.abbr)).sort((a, b) => pos(a) - pos(b)).map(m => {
     const kind = MOVE_KIND.find(([re]) => re.test(m.abbr));
     const g = GLOSSARY.find(x => x.abbr.toLowerCase() === m.abbr.toLowerCase());
     return { ...m, name: g && g.name.toLowerCase() !== m.abbr.toLowerCase() ? g.name : '', kind: kind?.[1] || 'Technique', delta: kind?.[2] || '', meaning: m.meaning || g?.desc || '' };
@@ -1389,7 +1488,8 @@ function instrCard(p, s, move) {
       moves.map(m => h('div', { class: 'move' },
         h('div', { class: 'move-head' }, h('b', {}, m.abbr), m.name ? h('span', { class: 'move-name' }, m.name) : null,
           h('span', { class: `move-kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind.toLowerCase()} ${m.delta}` : m.kind.toLowerCase())),
-        m.meaning ? h('p', {}, m.meaning) : null))) : null,
+        m.meaning ? h('p', {}, m.meaning) : null,
+        videoLinks(p, m)))) : null,
     list.length > 1 ? h('div', { class: 'stepnav' },
       h('button', { class: 'nav-btn', disabled: i === 0, onclick: () => move(-1) }, '← Previous'),
       h('button', { class: 'nav-btn primary', disabled: i === list.length - 1, onclick: () => move(1) }, 'Next step →')) : null);
@@ -1637,7 +1737,8 @@ function viewGlossary() {
   const fill = q => {
     q = q.toLowerCase().trim();
     const items = q ? GLOSSARY.filter(t => [t.abbr, t.name, t.desc].some(x => x.toLowerCase().includes(q))) : GLOSSARY;
-    list.replaceChildren(...(items.length ? items.map(t => h('div', { class: 'gl-item' }, h('code', {}, t.abbr), h('div', {}, h('b', {}, t.name), h('p', {}, t.desc))))
+    list.replaceChildren(...(items.length ? items.map(t => h('div', { class: 'gl-item' }, h('code', {}, t.abbr), h('div', {}, h('b', {}, t.name), h('p', {}, t.desc),
+      videoLinks(project(state.activeId), { abbr: t.abbr, name: t.name }))))
       : [h('p', { class: 'muted' }, 'No match. Try the Ask tab.')]));
   };
   const search = h('input', { class: 'search', type: 'search', placeholder: 'Search: k2tog, yarn over, short rows…', value: ui.q, autocomplete: 'off' });

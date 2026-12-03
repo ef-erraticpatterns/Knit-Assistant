@@ -64,7 +64,7 @@ export async function testConnection(repo, token) {
 }
 
 const serialise = s => JSON.stringify({
-  version: 2, projects: s.projects, wishlist: s.wishlist, stash: s.stash, chat: s.chat, _chatT: s._chatT || 0,
+  version: 2, projects: s.projects, wishlist: s.wishlist, stash: s.stash, tutorials: s.tutorials || [], chat: s.chat, _chatT: s._chatT || 0,
 }, (k, v) => (k === '_loading' || k === '_adjustLoading' || k === 'pdfData' ? undefined : v));
 
 const loadBase = () => { try { return JSON.parse(localStorage.getItem(BASE)) || null; } catch { return null; } };
@@ -161,7 +161,7 @@ export async function syncNow() {
 
     const stamp = state.updatedAt;
     const before = serialise(state);
-    const merged = remote ? merge(state, remote, loadBase()) : { projects: state.projects, wishlist: state.wishlist, stash: state.stash, chat: state.chat, _chatT: state._chatT || 0 };
+    const merged = remote ? merge(state, remote, loadBase()) : { projects: state.projects, wishlist: state.wishlist, stash: state.stash, tutorials: state.tutorials, chat: state.chat, _chatT: state._chatT || 0 };
     const out = serialise(merged);
     const localChanged = out !== before;
     if (!remote || out !== serialise(remote)) {

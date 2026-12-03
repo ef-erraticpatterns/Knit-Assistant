@@ -372,3 +372,14 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .step-frame { position: absolute; border: 3px solid #3d5fd0; border-radius: 6px; background: rgba(61, 95, 208, .12); pointer-events: none; }
 .step-mark { background: var(--blue-soft); color: var(--ink); border-radius: 4px; box-shadow: 0 0 0 2px var(--blue); }
 .pages.picking .pdf-page { cursor: crosshair; outline: 2px dashed var(--blue); outline-offset: -2px; }
+.vids { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 6px; }
+.vids .link-btn { padding: 2px 0; text-align: left; text-decoration: none; font-size: 14px; }
+.link-btn.muted { color: var(--muted); }
+.video { width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+.video.tall { aspect-ratio: 9 / 16; width: min(100%, 420px); max-height: 72dvh; margin: 0 auto; }
+.video iframe { width: 100%; height: 100%; border: 0; display: block; }
+.vid-list { display: flex; flex-direction: column; }
+.vid-row { border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 12px 0; display: flex; flex-direction: column; gap: 2px; }
+.vid-row:first-child { border-top: 0; }
+.vid-row small { color: var(--muted); overflow-wrap: anywhere; }
+.gl-item .vids { margin-top: 8px; }
