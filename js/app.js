@@ -1317,13 +1317,15 @@ function videosFor(p, m, s) {
 
 function videoLinks(p, m, s) {
   const { mine, designer } = videosFor(p, m, s);
-  const q = encodeURIComponent(`how to knit ${m.name || m.abbr}`);
+  const term = m.name && m.name.toLowerCase().startsWith(m.abbr.toLowerCase()) ? m.name : m.abbr;
+  const q = encodeURIComponent(`${term} knitting`);
   return h('div', { class: 'vids' },
     designer.map(v => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, `Designer: ${v.title}`)),
-    mine.map((v, i) => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, v.title || (mine.length > 1 ? `My video ${i + 1}` : 'My video'))),
+    shortFirst(mine).map((v, i) => h('button', { class: 'link-btn', onclick: () => watchVideo(v, m) }, (v.title || (mine.length > 1 ? `My video ${i + 1}` : 'My video')) + (isShort(v) ? ' · short' : ''))),
     p && designerVideos(p).length ? h('button', { class: 'link-btn muted', onclick: () => chooseVideos(p, m, s) }, 'Choose videos') : null,
     h('button', { class: 'link-btn muted', onclick: () => addVideo(m) }, mine.length ? 'Add another' : 'Add a video'),
-    h('a', { class: 'link-btn muted', href: `https://www.youtube.com/results?search_query=${q}`, target: '_blank', rel: 'noopener' }, 'Search YouTube'));
+    h('a', { class: 'link-btn muted', href: `https://www.youtube.com/results?search_query=${q}%20%23shorts&sp=EgIYAQ%3D%3D`, target: '_blank', rel: 'noopener' }, 'Find a Short'),
+    h('a', { class: 'link-btn muted', href: `https://www.tiktok.com/search?q=${q}`, target: '_blank', rel: 'noopener' }, 'Find on TikTok'));
 }
 
 function chooseVideos(p, m, s) {
@@ -1358,10 +1360,11 @@ function chooseVideos(p, m, s) {
 
 // Several videos: a short list to choose from; one video: play it straight away.
 function playVideos(title, vids, m) {
+  vids = shortFirst(vids);
   if (vids.length === 1) { watchVideo(vids[0], m); return; }
   openSheet(title, h('div', { class: 'vid-list' }, vids.map(v =>
     h('button', { class: 'vid-row', onclick: () => watchVideo(v, m) }, h('b', {}, v.title || 'My video'),
-      h('small', {}, v.designer ? (isTutorial(v) ? 'The designer’s own tutorial' : 'Linked in the pattern') : 'Your video')))));
+      h('small', {}, [v.designer ? (isTutorial(v) ? 'The designer’s own tutorial' : 'Linked in the pattern') : 'Your video', isShort(v) ? 'short' : ''].filter(Boolean).join(' · '))))));
 }
 
 function videosSheet(p, s, it) {
@@ -1401,20 +1404,45 @@ function watchVideo(v, m) {
     v.designer ? h('p', { class: 'hint small muted', style: 'margin:0' }, 'From the links in your pattern.') : null);
 }
 
+const isShort = v => /tiktok\.com|youtube\.com\/shorts\//i.test(v.url);
+const shortFirst = list => [...list].sort((a, b) => isShort(b) - isShort(a));
+
+// Ask the site for the video's title, and for TikTok share links (vm.tiktok.com/…) the real
+// video address, which is what lets it play inside the app. Fails quietly when offline.
+async function videoInfo(url) {
+  const out = { url: '', title: '' };
+  try {
+    if (/tiktok\.com/i.test(url)) {
+      const j = await (await fetchWithin(`https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`, 10000)).json();
+      out.title = j.title || '';
+      const id = j.embed_product_id || (j.html || '').match(/data-video-id="(\d+)"/)?.[1];
+      if (id && !/\/video\/\d+/.test(url)) out.url = `https://www.tiktok.com/@${j.author_unique_id || 'video'}/video/${id}`;
+    } else if (/youtu\.?be/i.test(url)) {
+      const j = await (await fetchWithin(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, 10000)).json();
+      out.title = j.title || '';
+    }
+  } catch { /* keep the link as it is */ }
+  out.title = out.title.replace(/\s*#\S+/g, '').trim().slice(0, 80);
+  return out;
+}
+
 function addVideo(m) {
   const url = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://www.youtube.com/watch?v=…' });
   const title = h('input', { placeholder: `e.g. ${m.name || m.abbr} slow motion` });
   const msg = h('p', { class: 'hint small', style: 'margin:0' });
   openSheet(`Video for ${m.abbr}`,
-    h('p', { class: 'hint muted', style: 'margin:0' }, 'Paste a YouTube or TikTok link. It’s saved for this move in every project and in the Glossary.'),
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Paste a TikTok, YouTube Short or YouTube link. It’s saved for this move in every project and in the Glossary.'),
     h('div', { class: 'form' }, field('Link', url), field('Name (optional)', title), msg,
-      h('button', { class: 'btn primary wide', onclick: () => {
-        const u = (url.value.trim().match(/https?:\/\/\S+/) || [''])[0];
+      h('button', { class: 'btn primary wide', onclick: async e => {
+        let u = (url.value.trim().match(/https?:\/\/\S+/) || [''])[0];
         if (!safeUrl(u)) { msg.textContent = 'Paste a link that starts with https://'; url.focus(); return; }
+        e.currentTarget.disabled = true; msg.textContent = 'Saving…';
+        const info = await videoInfo(u);
+        u = info.url || u;
         const key = moveKey(m.abbr);
         let t = state.tutorials.find(x => x.id === key);
         if (!t) { t = { id: key, abbr: m.abbr, links: [] }; state.tutorials.push(t); }
-        if (!t.links.some(l => l.url === u)) t.links.push({ url: u, title: title.value.trim() });
+        if (!t.links.some(l => l.url === u)) t.links.push({ url: u, title: title.value.trim() || info.title || '' });
         save(); closeSheet(); render(); toast('Video saved');
       } }, 'Save video')));
 }
