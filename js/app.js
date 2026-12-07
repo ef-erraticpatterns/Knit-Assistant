@@ -1024,7 +1024,11 @@ function repeatPlan(p, s) {
       idxs.unshift(i);
       if (l === from) break;
     }
-    return { from, to, block, times, total, labels, at: k, idxs, until: times == null && /until/.test(tail) };
+    // Edges that grow by one stitch every row (K2, P3, K4, P5…): the numbers in the
+    // repeated rows are only right for the first repeat and need shifting after that.
+    const edge = i => Number((list[i].original || '').match(/:\s*[kp](\d+)/i)?.[1]);
+    const grow = idxs.length >= 2 && idxs.every((i, j) => j === 0 || edge(i) - edge(idxs[j - 1]) === labels[i] - labels[idxs[j - 1]] && edge(i) > 0);
+    return { from, to, block, times, total, labels, at: k, idxs, grow, until: times == null && /until/.test(tail) };
   }
   return null;
 }
@@ -1042,7 +1046,7 @@ function planText(plan, unit) {
   const one = unitOne(unit), many = unit[0].toUpperCase() + unit.slice(1);
   const parts = [];
   if (plan.from > 1) parts.push(`${many} 1–${plan.from - 1} once`);
-  parts.push(`${many} ${plan.from}–${plan.to} ${plan.times != null ? `× ${plan.times}` : 'repeated until the pattern says to stop'}`);
+  parts.push(`${many} ${plan.from}–${plan.to} ${plan.times != null ? `× ${plan.times}` : 'repeated until the pattern says to stop'}${plan.grow ? ' (edges grow by 1 stitch every row)' : ''}`);
   if (plan.labels.some(l => l > plan.to)) parts.push(`${one[0].toUpperCase()}${one.slice(1)} ${plan.to + 1}${Math.max(...plan.labels.filter(Boolean)) > plan.to + 1 ? `–${Math.max(...plan.labels.filter(Boolean))}` : ''}`);
   return parts.join(', then ').replace(', then then', ', then') + (plan.total ? ` · ${plan.total} ${unit} in this part` : '');
 }
@@ -1800,6 +1804,19 @@ function stitchStart(p, s) {
   }
   return null;
 }
+// A pattern row's text as it applies to row n of the part, with grown edge numbers.
+function rowTextFor(plan, it, n) {
+  const text = it.original || it.highlight || '';
+  const label = rowLabelOf(it);
+  const shift = plan?.grow && label ? n - label : 0;
+  if (!shift) return text;
+  return text
+    .replace(/^(\s*(?:rows?|rnds?|rounds?)\s*)\d+/i, `$1${n}`)
+    .replace(/(:\s*[kp])(\d+)/i, (_, a, d) => a + (Number(d) + shift))
+    .replace(/((?:until|last)\s+)(\d+)/i, (_, a, d) => a + (Number(d) + shift))
+    .replace(/([kp])(\d+)(\.?\s*)$/i, (_, a, d, e) => a + (Number(d) + shift) + e);
+}
+
 function stitchesBefore(p, s, n) {
   let st = stitchStart(p, s), r0 = 1;
   if (s.stitchFix && s.stitchFix.row <= n) { st = s.stitchFix.count; r0 = s.stitchFix.row; }
@@ -1808,7 +1825,7 @@ function stitchesBefore(p, s, n) {
   for (let r = r0; r < n; r++) {
     const label = rowPosition(plan, r).label;
     const i = plan?.idxs?.find(x => plan.labels[x] === label) ?? list.findIndex(it => rowLabelOf(it) === label);
-    const m = i >= 0 ? rowMath(list[i].original || list[i].highlight, st) : null;
+    const m = i >= 0 ? rowMath(rowTextFor(plan, list[i], r), st) : null;
     if (!m) return null;
     st = m.after;
   }
@@ -1825,7 +1842,7 @@ function fixCount(p, s, n) {
 }
 function stitchLine(p, s, it, n) {
   const before = stitchesBefore(p, s, n);
-  const m = rowMath(it.original || it.highlight, before);
+  const m = rowMath(rowTextFor(repeatPlan(p, s), it, n), before);
   if (!m) return null;
   return h('div', { class: 'sts-line' },
     h('p', { class: 'sts-parts' }, m.parts.map((x, k) => [k ? h('span', { class: 'sts-dot' }, ' · ') : null, /^[kp]\d+$/i.test(x) ? h('b', {}, x) : x])),
@@ -1877,13 +1894,15 @@ function instrCard(p, s, move) {
     const moves = [];
     g.idxs.forEach(i => movesIn(list[i]).forEach(m => { if (!moves.some(x => x.abbr.toLowerCase() === m.abbr.toLowerCase())) moves.push(m); }));
     body = [
-      h('p', { class: 'group-title' }, `${unitCap} ${plan.from}–${plan.to}`, plan.times ? ` · ${plan.times} times` : ' · repeat',
+      h('p', { class: 'group-title' }, `${unitCap} ${plan.from}–${plan.to}`, plan.times ? ` · ${plan.times} times` : ' · repeat', plan.grow ? ' · edges grow 1 each row' : '',
         inBlock ? h('span', { class: 'group-rep' }, ` · now repeat ${pos.repeat}${plan.times ? ` of ${plan.times}` : ''}`) : null),
       h('div', { class: 'step-pattern' }, patternLabelRow(p, s, g.idxs[0]),
         g.idxs.map(i => {
           const it = list[i], now = i === curIdx;
+          // With growing edges, show each row as it is in this repeat (Row 9: K10 …), not the first one.
+          const rowN = inBlock && plan.grow ? n - (pos.label - rowLabelOf(it)) : null;
           return h('div', { class: `g-row${now ? ' now' : ''}` },
-            h('p', {}, sized(p, it.original || it.highlight || it.plain)),
+            h('p', {}, sized(p, rowN ? rowTextFor(plan, it, rowN) : (it.original || it.highlight || it.plain))),
             now && it.plain && it.plain !== it.original ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
             now ? stitchLine(p, s, it, n) : null,
             now && it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null);
