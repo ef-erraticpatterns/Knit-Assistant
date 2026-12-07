@@ -293,7 +293,7 @@ ${text.slice(0, 24000)}`,
 }
 
 // Pass B: one section's instructions, with the full section order for boundaries.
-export async function sectionInstructions(text, sections, idx) {
+export async function sectionInstructions(text, sections, idx, size) {
   const section = sections[idx];
   const orderedList = sections.map((s, i) => `${i + 1}. ${s.title}${i === idx ? '   ← THIS section' : ''}`).join('\n');
   const prevTitle = idx > 0 ? sections[idx - 1].title : null;
@@ -305,6 +305,7 @@ Full section order (for context only):
 ${orderedList}
 
 You are filling section ${idx + 1}: "${section.title}" (${section.type}).
+${size ? `The knitter is making size: ${size}. In "plain" and "stitchCount" give ONLY the numbers for this size (for example "cast on 37 sts", never "33 (35) 37 (39)"). Keep "original" exactly as the pattern writes it, with all sizes.` : ''}
 Previous section (already completed by the knitter): ${prevTitle ? `"${prevTitle}"` : 'none — this is the first section'}
 Next section (do NOT include its rows): ${nextTitle ? `"${nextTitle}"` : 'none — this is the last section'}
 

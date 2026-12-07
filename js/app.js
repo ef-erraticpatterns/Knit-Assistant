@@ -833,6 +833,80 @@ function countersOnly(p, awake) {
     h('button', { class: 'btn ghost', onclick: () => openProject(p.id) }, 'Project details'));
 }
 
+// ── Your size in the numbers ────────────────────────────────────────────────
+// Patterns write numbers for every size at once: "33 (33) 35 (35) 37 (37) 39 (41)" or
+// "33 (35, 37, 39)". We find those runs and pick out the knitter's size by position.
+const SIZE_RUN = /\d+(?:\.\d+)?(?:[\s(\[\]),/]+\d+(?:\.\d+)?)+[)\]]?/g;
+const runNums = r => [...r.matchAll(/\d+(?:\.\d+)?/g)];
+const isSizeRun = r => /[(\[]/.test(r) && runNums(r).length >= 3;
+const sizeCache = new Map();
+
+// How many sizes the pattern has: the most common length of those runs.
+function sizeCountOf(p) {
+  const text = `${p?.patternText || ''} ${(p?.guide?.sections || []).flatMap(s => (s.instructions || []).map(i => i.original || '')).join(' ')}`;
+  const hit = sizeCache.get(p?.id);
+  if (hit?.len === text.length) return hit.count;
+  const tally = {};
+  for (const m of text.matchAll(SIZE_RUN)) if (isSizeRun(m[0])) { const n = runNums(m[0]).length; tally[n] = (tally[n] || 0) + 1; }
+  const count = Number(Object.entries(tally).sort((a, b) => b[1] - a[1])[0]?.[0]) || 0;
+  sizeCache.set(p?.id, { len: text.length, count });
+  return count;
+}
+
+function sizeIndexOf(p) {
+  const g = p?.guide;
+  if (Number.isInteger(g?.sizeIndex)) return g.sizeIndex;
+  const n = parseInt(String(g?.sizeChosen || '').match(/\d+/)?.[0], 10);
+  const count = sizeCountOf(p);
+  return n >= 1 && n <= count ? n - 1 : null;
+}
+
+// Text with the knitter's number highlighted in every size run, the others faded.
+function sized(p, text) {
+  if (!text) return text;
+  const idx = sizeIndexOf(p), count = sizeCountOf(p);
+  if (idx == null || !count) return text;
+  const out = [];
+  let last = 0;
+  for (const m of String(text).matchAll(SIZE_RUN)) {
+    const run = m[0], nums = runNums(run);
+    if (!isSizeRun(run) || nums.length !== count) continue;
+    out.push(text.slice(last, m.index));
+    let pos = 0;
+    const parts = [];
+    nums.forEach((n, i) => {
+      parts.push(run.slice(pos, n.index), h('span', { class: i === idx ? 'size-pick' : 'size-other' }, n[0]));
+      pos = n.index + n[0].length;
+    });
+    parts.push(run.slice(pos));
+    out.push(h('span', { class: 'size-run' }, parts));
+    last = m.index + run.length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+
+const ordinal = n => `${n}${['th', 'st', 'nd', 'rd'][(n % 100 > 10 && n % 100 < 14) ? 0 : Math.min(n % 10, 4) % 4] || 'th'}`;
+function sizePicker(p) {
+  const count = sizeCountOf(p), g = p.guide;
+  const text = `${p.patternText || ''} ${g.sections.flatMap(s => (s.instructions || []).map(i => i.original || '')).join(' ')}`;
+  const example = [...text.matchAll(SIZE_RUN)].map(m => m[0]).find(r => isSizeRun(r) && runNums(r).length === count);
+  const nums = example ? runNums(example).map(n => n[0]) : [];
+  const cur = sizeIndexOf(p);
+  openSheet('Which size are you making?',
+    h('p', { class: 'hint muted', style: 'margin:0' }, example
+      ? `The pattern lists ${count} sizes in a row, like “${example.trim()}”. Pick the position of yours and it’s highlighted in every step.`
+      : `The pattern lists ${count} sizes in a row. Pick the position of yours.`),
+    h('div', { class: 'choices' }, Array.from({ length: count }, (_, i) => h('button', {
+      class: `btn${i === cur ? ' primary' : ''}`, style: 'justify-content:space-between',
+      onclick: () => { g.sizeIndex = i; p.updatedAt = now(); save(); closeSheet(); render(); toast('Size saved'); },
+    }, g.sizeLabels?.[i] ? `Size ${g.sizeLabels[i]}` : `${ordinal(i + 1)} size`, nums[i] ? h('span', { class: 'muted' }, `e.g. ${nums[i]}`) : null))));
+}
+const sizeLabel = p => {
+  const i = sizeIndexOf(p), g = p.guide;
+  return i == null ? 'Choose your size' : `Size ${g?.sizeLabels?.[i] || i + 1} of ${sizeCountOf(p)}`;
+};
+
 // ── Overview of every step ──────────────────────────────────────────────────
 // Your place in the pattern is the first step not yet done. Ticking a step also ticks
 // everything before it, so you can skip quickly through what you've already knitted.
@@ -960,8 +1034,8 @@ function guided(p, awake) {
     parts,
     h('div', { class: 'part-head' },
       h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`), h('h2', {}, s.title)),
-    s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, s.description || '',
-      s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, s.endStitchCount), '.'] : null) : null,
+    s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, sized(p, s.description || ''),
+      s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, sized(p, s.endStitchCount)), '.'] : null) : null,
     (s.warnings || []).map(w => h('p', { class: 'watch' }, w)),
     instrBox,
     nextBox,
@@ -1016,7 +1090,7 @@ function nextPreview(p, s) {
   const list = s.instructions || [];
   const i = Math.min(s.currentStep || 0, Math.max(0, list.length - 1));
   const nxt = list[i + 1];
-  if (nxt) return h('p', { class: 'next-up' }, h('b', {}, 'Next: '), nxt.original || nxt.highlight || nxt.plain);
+  if (nxt) return h('p', { class: 'next-up' }, h('b', {}, 'Next: '), sized(p, nxt.original || nxt.highlight || nxt.plain));
   const secs = p.guide.sections, after = secs[secs.indexOf(s) + 1];
   return after ? h('p', { class: 'next-up' }, h('b', {}, 'Next part: '), after.title) : null;
 }
@@ -1587,13 +1661,15 @@ function instrCard(p, s, move) {
   const card = h('div', { class: 'step' },
     h('div', { class: 'step-top' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
       s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
-    it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, it.plain) : null,
+    it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
     pat ? h('div', { class: 'step-pattern' },
       h('div', { class: 'step-label-row' }, h('span', { class: 'step-label' }, 'Pattern'),
-        hasPattern(p) ? h('button', { class: 'link-btn', onclick: () => viewPattern(p, { sectionId: s.id, step: i }) }, 'Show in pattern') : null),
-      h('p', {}, pat)) : null,
+        h('span', { class: 'label-btns' },
+          sizeCountOf(p) ? h('button', { class: 'link-btn muted', onclick: () => sizePicker(p) }, sizeLabel(p)) : null,
+          hasPattern(p) ? h('button', { class: 'link-btn', onclick: () => viewPattern(p, { sectionId: s.id, step: i }) }, 'Show in pattern') : null)),
+      h('p', {}, sized(p, pat))) : null,
     watchRow,
-    it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, it.stitchCount)) : null,
+    it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null,
     moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'How to work the moves'),
       moves.map(m => h('div', { class: 'move' },
         h('div', { class: 'move-head' }, ...moveTitle(m),
@@ -1653,7 +1729,7 @@ async function retrySection(p, s) {
   if (!text) { toast('No pattern text is saved for this project. Replace the pattern to read it again.'); return; }
   s._loading = true; render();
   try {
-    const r = await AI.sectionInstructions(text, p.guide.sections, p.guide.sections.indexOf(s));
+    const r = await AI.sectionInstructions(text, p.guide.sections, p.guide.sections.indexOf(s), p.guide.sizeChosen);
     s.instructions = r.instructions; s.warnings = r.warnings; s.endStitchCount = r.endStitchCount; delete s.loadError;
   } catch (e) { s.loadError = e.message; toast(e.message); }
   s._loading = false; save(); render();
@@ -1750,6 +1826,7 @@ async function readPattern(p, getText) {
 
 function questionsStep(p, text, meta) {
   const answers = {};
+  let sizePick = null;
   const m = meta.materials || {};
   const mats = [['Yarn', m.yarn], ['Needles', m.needles], ['Gauge', m.gauge]].filter(([, v]) => v);
   openSheet(meta.patternName || 'Your pattern',
@@ -1761,6 +1838,7 @@ function questionsStep(p, text, meta) {
         q.options.forEach(o => opts.append(h('button', { class: 'opt', onclick: e => {
           opts.querySelectorAll('.opt').forEach(b => b.classList.remove('on'));
           e.currentTarget.classList.add('on'); answers[q.id] = o;
+          if (/size/i.test(`${q.id} ${q.question}`)) sizePick = { index: q.options.indexOf(o), labels: q.options };
         } }, o)));
         return h('div', { class: 'form' }, h('b', {}, q.question), opts);
       }
@@ -1768,15 +1846,16 @@ function questionsStep(p, text, meta) {
       inp.addEventListener('input', () => { answers[q.id] = inp.value; });
       return field(q.question, inp);
     }),
-    h('button', { class: 'btn primary wide', onclick: () => buildGuide(p, text, answers) }, 'Write out my guide'));
+    h('button', { class: 'btn primary wide', onclick: () => buildGuide(p, text, answers, sizePick) }, 'Write out my guide'));
 }
 
-async function buildGuide(p, text, answers) {
+async function buildGuide(p, text, answers, sizePick) {
   const prog = progressView('Writing your guide');
   pauseSync(true);
   try {
     prog.set('Mapping every part of the pattern…', 5);
     const plan = await AI.planSections(text, answers);
+    if (sizePick && sizePick.index >= 0) { plan.sizeIndex = sizePick.index; plan.sizeLabels = sizePick.labels; }
     p.guide = plan; p.guide.currentId = plan.sections[0].id; save();
     const n = plan.sections.length;
     let failed = 0;
@@ -1784,7 +1863,7 @@ async function buildGuide(p, text, answers) {
       const s = plan.sections[i];
       prog.set(`Part ${i + 1} of ${n}`, 5 + Math.round(i / n * 95), s.title);
       try {
-        const r = await AI.sectionInstructions(text, plan.sections, i);
+        const r = await AI.sectionInstructions(text, plan.sections, i, plan.sizeChosen);
         s.instructions = r.instructions; s.warnings = r.warnings; s.endStitchCount = r.endStitchCount;
       } catch (e) { s.loadError = e.message; failed++; }
       save();
@@ -1795,7 +1874,7 @@ async function buildGuide(p, text, answers) {
       if (!s.loadError) continue;
       prog.set(`Trying part ${i + 1} again`, 98, s.title);
       try {
-        const r = await AI.sectionInstructions(text, plan.sections, i);
+        const r = await AI.sectionInstructions(text, plan.sections, i, plan.sizeChosen);
         Object.assign(s, { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount });
         delete s.loadError; failed--;
       } catch (e) { s.loadError = e.message; }
@@ -1831,7 +1910,7 @@ async function refixGuide(p) {
   let failed = 0;
   for (let i = 0; i < secs.length; i++) {
     prog.set(`Part ${i + 1} of ${secs.length}`, Math.round(i / secs.length * 100), secs[i].title);
-    try { const r = await AI.sectionInstructions(text, secs, i); Object.assign(secs[i], { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount }); delete secs[i].loadError; }
+    try { const r = await AI.sectionInstructions(text, secs, i, p.guide.sizeChosen); Object.assign(secs[i], { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount }); delete secs[i].loadError; }
     catch { failed++; }
     save();
   }
