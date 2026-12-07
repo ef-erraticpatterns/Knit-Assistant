@@ -1016,7 +1016,15 @@ function repeatPlan(p, s) {
     if (times != null && num?.[2]) times += 1; // "more times": the rows were already worked once
     const block = to - from + 1;
     const total = times != null && last >= to ? (from - 1) + block * times + (last - to) : null;
-    return { from, to, block, times, total, labels, until: times == null && /until/.test(tail) };
+    // The repeated rows: the run of row instructions just before the repeat line.
+    const idxs = [];
+    for (let i = k - 1; i >= 0; i--) {
+      const l = labels[i];
+      if (l == null || l < from || l > to) { if (idxs.length) break; continue; }
+      idxs.unshift(i);
+      if (l === from) break;
+    }
+    return { from, to, block, times, total, labels, at: k, idxs, until: times == null && /until/.test(tail) };
   }
   return null;
 }
@@ -1050,7 +1058,8 @@ function autoStep(s, p) {
   const n = (s.currentProgress || 0) + 1;
   const plan = p ? repeatPlan(p, s) : null;
   if (plan) {
-    const i = plan.labels.indexOf(rowPosition(plan, n).label);
+    const label = rowPosition(plan, n).label;
+    const i = plan.idxs.find(x => plan.labels[x] === label) ?? plan.labels.indexOf(label);
     if (i !== -1) { s.currentStep = i; return; }
   }
   const i = (s.instructions || []).findIndex(it => {
@@ -1071,9 +1080,11 @@ function guided(p, awake) {
   const instrBox = h('div', {});
   const nextBox = h('div', {});
   const move = d => {
-    const n = (s.instructions || []).length;
-    if (!n) return;
-    s.currentStep = Math.max(0, Math.min(n - 1, (s.currentStep || 0) + d));
+    const { groups } = stepGroups(p, s);
+    if (!groups.length) return;
+    const gi = currentGroup(groups, s);
+    const target = groups[Math.max(0, Math.min(groups.length - 1, gi + d))];
+    s.currentStep = target.idxs[0];
     save(); refresh();
   };
   const refresh = () => { instrBox.replaceChildren(instrCard(p, s, move)); nextBox.replaceChildren(...[nextPreview(p, s)].filter(Boolean)); };
@@ -1167,8 +1178,9 @@ function counterBar({ label, get, set, target, onChange }) {
 
 function nextPreview(p, s) {
   const list = s.instructions || [];
-  const i = Math.min(s.currentStep || 0, Math.max(0, list.length - 1));
-  const nxt = list[i + 1];
+  const { groups } = stepGroups(p, s);
+  const g = groups[currentGroup(groups, s) + 1];
+  const nxt = g ? list[g.idxs[0]] : null;
   if (nxt) return h('p', { class: 'next-up' }, h('b', {}, 'Next: '), sized(p, nxt.original || nxt.highlight || nxt.plain));
   const secs = p.guide.sections, after = secs[secs.indexOf(s) + 1];
   return after ? h('p', { class: 'next-up' }, h('b', {}, 'Next part: '), after.title) : null;
@@ -1720,44 +1732,187 @@ function movesIn(it) {
   });
 }
 
+// Repeated rows are shown together as one step; everything else is one instruction per step.
+function stepGroups(p, s) {
+  const list = s.instructions || [];
+  const plan = repeatPlan(p, s);
+  const grouped = new Set(plan?.idxs?.length ? [...plan.idxs, plan.at] : []);
+  const groups = [];
+  list.forEach((_, i) => {
+    if (!grouped.has(i)) groups.push({ idxs: [i] });
+    else if (i === plan.idxs[0]) groups.push({ idxs: plan.idxs, repeatIdx: plan.at });
+    else if (i === plan.at && !plan.idxs.length) groups.push({ idxs: [i] });
+  });
+  return { groups, plan };
+}
+const currentGroup = (groups, s) => {
+  const cur = s.currentStep || 0;
+  const gi = groups.findIndex(g => g.idxs.includes(cur) || g.repeatIdx === cur);
+  return gi === -1 ? 0 : gi;
+};
+
+// ── Stitch maths for a row ──────────────────────────────────────────────────
+// Turns "K4, m1r, sl1wyib, k until 5 sts rem, sl1wyib, m1l, k4" into the knitter's real
+// numbers. Each move uses up and makes stitches; "k until N sts rem" takes what's left.
+const MOVE_STS = [
+  [/^kfbf$/, 1, 3], [/^(kfb|pfb)$/, 1, 2],
+  [/^(m1|m1l|m1r|m1p|m1lp|m1rp|m1pl|m1pr|yo|yfwd|inc)$/, 0, 1],
+  [/^(k3tog|p3tog|sssk|sk2p|s2kp|cdd)$/, 3, 1],
+  [/^(k2tog|p2tog|ssk|ssp|skp|k2togtbl|p2togtbl|dec)$/, 2, 1],
+  [/^(sl|sl1|s1|sl1k|sl1p|sl1kw|sl1pw|sl1wyib|sl1wyif)$/, 1, 1],
+];
+function parseMove(t) {
+  const low = t.toLowerCase().trim();
+  let m = low.match(/^([kp])\s+(?:until|to)\s+(?:the\s+)?(?:last\s+)?(\d+)\s*(?:sts?|stitch(?:es)?)\b/);
+  if (m && /until|last|rem/.test(low)) return { rest: Number(m[2]), stitch: m[1] };
+  if ((m = low.match(/^([kp])\s+(?:to (?:the )?end|across|all(?: sts| stitches)?)\b/))) return { rest: 0, stitch: m[1] };
+  if ((m = low.match(/^([kp])(\d+)\b/))) return { consume: Number(m[2]), produce: Number(m[2]), label: t.trim().split(/\s+/)[0] };
+  const word = low.split(/\s+/)[0].replace(/[^a-z0-9]/g, '');
+  for (const [re, c, pr] of MOVE_STS) if (re.test(word)) return { consume: c, produce: pr, label: t.trim().split(/\s+/)[0] };
+  return null;
+}
+function rowMath(text, before) {
+  if (!Number.isFinite(before)) return null;
+  const body = String(text || '').replace(/^[^:]*:\s*/, '').replace(/[.\s]+$/, '');
+  const toks = body.split(/,\s*/).filter(Boolean).map(parseMove);
+  if (!toks.length || toks.some(x => !x) || toks.filter(x => x.rest != null).length > 1) return null;
+  const ri = toks.findIndex(x => x.rest != null);
+  const used = list => list.reduce((a, x) => a + (x.consume || 0), 0);
+  if (ri !== -1) {
+    const rest = toks[ri];
+    if (rest.rest !== used(toks.slice(ri + 1))) return null; // "until 5 sts rem" must match what follows
+    const middle = before - used(toks.slice(0, ri)) - rest.rest;
+    if (middle < 0) return null;
+    Object.assign(rest, { consume: middle, produce: middle, label: `${rest.stitch}${middle}` });
+  } else if (used(toks) !== before) return null;
+  return { parts: toks.map(x => x.label), before, after: toks.reduce((a, x) => a + x.produce, 0) };
+}
+
+// Stitches at the start of the part: the previous part's end count, or this part's cast-on.
+function stitchStart(p, s) {
+  const secs = p.guide.sections, prev = secs[secs.indexOf(s) - 1];
+  if (prev?.endStitchCount) { const v = pickForSize(p, String(prev.endStitchCount).match(SIZE_RUN)?.[0] || prev.endStitchCount); if (v) return v; }
+  for (const it of s.instructions || []) {
+    if (rowLabelOf(it) || !/cast on|\bco\b/i.test(it.original || '')) continue;
+    const run = [...(it.original.match(SIZE_RUN) || [])].find(r => isSizeRun(r)) || it.original.match(/cast on\s+(\d+)/i)?.[1];
+    const v = run ? pickForSize(p, String(run)) : null;
+    if (v) return v;
+  }
+  return null;
+}
+function stitchesBefore(p, s, n) {
+  let st = stitchStart(p, s), r0 = 1;
+  if (s.stitchFix && s.stitchFix.row <= n) { st = s.stitchFix.count; r0 = s.stitchFix.row; }
+  if (!Number.isFinite(st)) return null;
+  const plan = repeatPlan(p, s), list = s.instructions || [];
+  for (let r = r0; r < n; r++) {
+    const label = rowPosition(plan, r).label;
+    const i = plan?.idxs?.find(x => plan.labels[x] === label) ?? list.findIndex(it => rowLabelOf(it) === label);
+    const m = i >= 0 ? rowMath(list[i].original || list[i].highlight, st) : null;
+    if (!m) return null;
+    st = m.after;
+  }
+  return st;
+}
+function fixCount(p, s, n) {
+  const input = h('input', { type: 'number', inputmode: 'numeric', min: '1', placeholder: 'e.g. 45' });
+  openSheet('How many stitches do you have?', h('p', { class: 'hint muted', style: 'margin:0' }, `Count the stitches on your needle now, before row ${n}. The app will carry on from your number.`),
+    h('div', { class: 'form' }, field('Stitches now', input), h('button', { class: 'btn primary wide', onclick: () => {
+      const v = Number(input.value);
+      if (!(v > 0)) { input.focus(); return; }
+      s.stitchFix = { row: n, count: v }; p.updatedAt = now(); save(); closeSheet(); render();
+    } }, 'Use my count')));
+}
+function stitchLine(p, s, it, n) {
+  const before = stitchesBefore(p, s, n);
+  const m = rowMath(it.original || it.highlight, before);
+  if (!m) return null;
+  return h('div', { class: 'sts-line' },
+    h('p', { class: 'sts-parts' }, m.parts.map((x, k) => [k ? h('span', { class: 'sts-dot' }, ' · ') : null, /^[kp]\d+$/i.test(x) ? h('b', {}, x) : x])),
+    h('p', { class: 'sts-count' }, `${m.before} sts before this row → ${m.after} after`,
+      h('button', { class: 'link-btn muted', onclick: () => fixCount(p, s, n) }, 'My count is different')));
+}
+
+function watchRowFor(p, s, moves) {
+  const withVids = moves.map(m => ({ m, v: videosFor(p, m, s) })).map(x => ({ m: x.m, vids: [...x.v.designer, ...x.v.mine] })).filter(x => x.vids.length);
+  const partOnly = partVideos(p, s).filter(isTutorial).filter(v => !withVids.some(x => x.vids.includes(v)));
+  return withVids.length || partOnly.length ? h('div', { class: 'watch-row' }, h('span', { class: 'step-label' }, 'Watch how'),
+    h('div', { class: 'watch-btns' },
+      withVids.map(x => h('button', { class: 'watch-btn', onclick: () => playVideos(`Videos for ${x.m.name || x.m.abbr}`, x.vids, x.m) }, icon('play'), x.m.name || x.m.abbr)),
+      partOnly.map(v => h('button', { class: 'watch-btn', onclick: () => watchVideo(v) }, icon('play'), v.title)))) : null;
+}
+function movesFor(p, s, moves) {
+  return moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'How to work the moves'),
+    moves.map(m => h('div', { class: 'move' },
+      h('div', { class: 'move-head' }, ...moveTitle(m),
+        h('span', { class: `move-kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind.toLowerCase()} ${m.delta}` : m.kind.toLowerCase())),
+      m.meaning ? h('p', {}, m.meaning) : null,
+      videoLinks(p, m, s)))) : null;
+}
+function patternLabelRow(p, s, i) {
+  return h('div', { class: 'step-label-row' }, h('span', { class: 'step-label' }, 'Pattern'),
+    h('span', { class: 'label-btns' },
+      sizeCountOf(p) ? h('button', { class: 'link-btn muted', onclick: () => sizePicker(p) }, sizeLabel(p)) : null,
+      hasPattern(p) ? h('button', { class: 'link-btn', onclick: () => viewPattern(p, { sectionId: s.id, step: i }) }, 'Show in pattern') : null));
+}
+
 function instrCard(p, s, move) {
   const list = s.instructions || [];
   if (s._loading) return h('div', { class: 'step' }, h('div', { class: 'spinner' }), h('p', { class: 'hint', style: 'text-align:center' }, 'Writing out this part…'));
   if (!list.length) return h('div', { class: 'step' },
     h('p', { style: 'margin:0' }, s.loadError ? `The instructions for this part didn’t load: ${s.loadError}` : 'The instructions for this part didn’t load.'),
     h('button', { class: 'btn primary', onclick: () => retrySection(p, s) }, 'Try again'));
-  const i = Math.min(s.currentStep || 0, list.length - 1);
-  const it = list[i];
   const unit = s.progress?.label || 'rows';
-  const pat = it.original || it.highlight || '';
-  const moves = movesIn(it);
-  const withVids = moves.map(m => ({ m, v: videosFor(p, m, s) })).map(x => ({ m: x.m, vids: [...x.v.designer, ...x.v.mine] })).filter(x => x.vids.length);
-  const partOnly = partVideos(p, s).filter(isTutorial).filter(v => !withVids.some(x => x.vids.includes(v)));
-  const watchRow = withVids.length || partOnly.length ? h('div', { class: 'watch-row' }, h('span', { class: 'step-label' }, 'Watch how'),
-    h('div', { class: 'watch-btns' },
-      withVids.map(x => h('button', { class: 'watch-btn', onclick: () => playVideos(`Videos for ${x.m.name || x.m.abbr}`, x.vids, x.m) }, icon('play'), x.m.name || x.m.abbr)),
-      partOnly.map(v => h('button', { class: 'watch-btn', onclick: () => watchVideo(v) }, icon('play'), v.title)))) : null;
+  const { groups, plan } = stepGroups(p, s);
+  const gi = currentGroup(groups, s), g = groups[gi];
+  const n = (s.currentProgress || 0) + 1;
+  const pos = rowPosition(plan, n);
+  const grouped = g.repeatIdx != null;
+  const unitCap = `${unit[0].toUpperCase()}${unit.slice(1)}`;
+  let body;
+  if (grouped) {
+    // All the repeated rows on one screen; the one being worked is highlighted.
+    const inBlock = pos.repeat != null;
+    const curIdx = inBlock ? g.idxs.find(i => rowLabelOf(list[i]) === pos.label) : null;
+    const moves = [];
+    g.idxs.forEach(i => movesIn(list[i]).forEach(m => { if (!moves.some(x => x.abbr.toLowerCase() === m.abbr.toLowerCase())) moves.push(m); }));
+    body = [
+      h('p', { class: 'group-title' }, `${unitCap} ${plan.from}–${plan.to}`, plan.times ? ` · ${plan.times} times` : ' · repeat',
+        inBlock ? h('span', { class: 'group-rep' }, ` · now repeat ${pos.repeat}${plan.times ? ` of ${plan.times}` : ''}`) : null),
+      h('div', { class: 'step-pattern' }, patternLabelRow(p, s, g.idxs[0]),
+        g.idxs.map(i => {
+          const it = list[i], now = i === curIdx;
+          return h('div', { class: `g-row${now ? ' now' : ''}` },
+            h('p', {}, sized(p, it.original || it.highlight || it.plain)),
+            now && it.plain && it.plain !== it.original ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
+            now ? stitchLine(p, s, it, n) : null,
+            now && it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null);
+        }),
+        h('p', { class: 'g-repeat' }, sized(p, list[g.repeatIdx].original || ''))),
+      watchRowFor(p, s, moves),
+      movesFor(p, s, moves),
+    ];
+  } else {
+    const i = g.idxs[0], it = list[i];
+    const pat = it.original || it.highlight || '';
+    const moves = movesIn(it);
+    const isNow = rowLabelOf(it) != null && rowLabelOf(it) === pos.label;
+    body = [
+      it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
+      pat ? h('div', { class: 'step-pattern' }, patternLabelRow(p, s, i), h('p', {}, sized(p, pat))) : null,
+      isNow ? stitchLine(p, s, it, n) : null,
+      watchRowFor(p, s, moves),
+      it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null,
+      movesFor(p, s, moves),
+    ];
+  }
   const card = h('div', { class: 'step' },
-    h('div', { class: 'step-top' }, h('span', {}, `Instruction ${i + 1} of ${list.length}`),
+    h('div', { class: 'step-top' }, h('span', {}, `Step ${gi + 1} of ${groups.length}`),
       s.progress?.type !== 'none' ? h('span', {}, stepPosition(p, s, unit)) : null),
-    it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
-    pat ? h('div', { class: 'step-pattern' },
-      h('div', { class: 'step-label-row' }, h('span', { class: 'step-label' }, 'Pattern'),
-        h('span', { class: 'label-btns' },
-          sizeCountOf(p) ? h('button', { class: 'link-btn muted', onclick: () => sizePicker(p) }, sizeLabel(p)) : null,
-          hasPattern(p) ? h('button', { class: 'link-btn', onclick: () => viewPattern(p, { sectionId: s.id, step: i }) }, 'Show in pattern') : null)),
-      h('p', {}, sized(p, pat))) : null,
-    watchRow,
-    it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null,
-    moves.length ? h('div', { class: 'moves' }, h('span', { class: 'step-label' }, 'How to work the moves'),
-      moves.map(m => h('div', { class: 'move' },
-        h('div', { class: 'move-head' }, ...moveTitle(m),
-          h('span', { class: `move-kind k-${m.kind.toLowerCase()}` }, m.delta ? `${m.kind.toLowerCase()} ${m.delta}` : m.kind.toLowerCase())),
-        m.meaning ? h('p', {}, m.meaning) : null,
-        videoLinks(p, m, s)))) : null,
-    list.length > 1 ? h('div', { class: 'stepnav' },
-      h('button', { class: 'nav-btn', disabled: i === 0, onclick: () => move(-1) }, '← Previous'),
-      h('button', { class: 'nav-btn primary', disabled: i === list.length - 1, onclick: () => move(1) }, 'Next step →')) : null);
+    ...body,
+    groups.length > 1 ? h('div', { class: 'stepnav' },
+      h('button', { class: 'nav-btn', disabled: gi === 0, onclick: () => move(-1) }, '← Previous'),
+      h('button', { class: 'nav-btn primary', disabled: gi === groups.length - 1, onclick: () => move(1) }, 'Next step →')) : null);
   // Swipe the card sideways to change step.
   let x0 = null, y0 = 0;
   card.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
