@@ -414,3 +414,16 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .step-pattern .sts-count { margin: 0; font-size: 14px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .sts-count .link-btn { padding: 0; font-size: 14px; }
 .step-pattern .count-line { font-size: 15px; font-weight: 400; margin: 4px 0 0; }
+.marker-view { display: flex; flex-direction: column; gap: 12px; }
+.recipe { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); }
+.recipe p { margin: 0; font: 600 18px/1.45 var(--body); color: var(--muted); }
+.recipe.now { background: var(--sunk); border-color: transparent; box-shadow: inset 3px 0 0 var(--blue); }
+.recipe.now p { font-size: 21px; color: var(--ink); }
+.recipe-status p { margin: 0; font-size: 16px; }
+.recipe-status p + p { margin-top: 2px; }
+.recipe-status b { font-size: 20px; }
+.count-table summary { cursor: pointer; font-weight: 600; color: var(--blue); }
+.count-table table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.count-table th { text-align: left; font: 600 12px var(--body); color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.count-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.count-table tr.now td { font-weight: 700; color: var(--blue); }
