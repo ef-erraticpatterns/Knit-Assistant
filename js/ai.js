@@ -322,6 +322,8 @@ WRITING RULES:
 - Include every abbreviation used with a clear beginner explanation.
 - Whenever the pattern states how many stitches should be on the needles after a row or round (e.g. "(96 sts)", "you now have 120 stitches", "72 sts rem"), put that number in that instruction's "stitchCount" as a short phrase like "96 sts". Use the knitter's chosen size. Never invent a count the pattern doesn't give.
 - In "endStitchCount", give the stitch count at the end of this section if the pattern states it, otherwise an empty string.
+- Write each pattern row as its own instruction starting with its row number ("Row 3 (RS): …"). If rows are repeated, add the repeat line itself as an instruction, worded exactly as the pattern ("Repeat Rows 3–4 7 (8) 8 (9) more times").
+- In "plan", write ONE short sentence for the knitter's size that sums up this section, e.g. "Rows 1–2 once, then the increase rows 3–4 twenty times: 42 rows, 40 stitches added." In "totalRows", give the number of rows (or rounds) worked in this section for that size, or 0 if the pattern says to work to a length.
 - In "warnings", list 1–2 short sentences about common beginner mistakes or tricky moments specific to THIS section. Keep each warning under 15 words. Use an empty array if nothing is especially tricky.
 
 Return ONLY valid JSON for this one section:
@@ -337,6 +339,8 @@ Return ONLY valid JSON for this one section:
     }
   ],
   "endStitchCount": "96 sts",
+  "plan": "Rows 1–2 once, then Rows 3–4 twenty times: 42 rows.",
+  "totalRows": 42,
   "warnings": ["Don't pull too tight — you need room to insert the needle on the next row"]
 }
 
@@ -350,7 +354,7 @@ ${text.slice(0, 24000)}`,
   const result = parseJson(raw);
   if (!result) throw new Error('The AI’s answer couldn’t be read.');
   if (!result.instructions?.length) throw new Error('No instructions came back for this section.');
-  return { instructions: result.instructions, warnings: result.warnings || [], endStitchCount: result.endStitchCount || '' };
+  return { instructions: result.instructions, warnings: result.warnings || [], endStitchCount: result.endStitchCount || '', plan: result.plan || '', totalRows: Number(result.totalRows) || 0 };
 }
 
 export async function adviseDeviation(project, s, userText) {
