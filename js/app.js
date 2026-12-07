@@ -907,6 +907,17 @@ const sizeLabel = p => {
   return i == null ? 'Choose your size' : `Size ${g?.sizeLabels?.[i] || i + 1} of ${sizeCountOf(p)}`;
 };
 
+function stepPosition(p, s, unit) {
+  const n = (s.currentProgress || 0) + 1;
+  const plan = repeatPlan(p, s);
+  const total = partTarget(p, s);
+  const pos = rowPosition(plan, n);
+  const bits = [`${unitOne(unit)[0].toUpperCase()}${unitOne(unit).slice(1)} ${n}${total ? ` of ${total}` : ''} in this part`];
+  if (plan && pos.label !== n) bits.push(`pattern ${unitOne(unit)} ${pos.label}`);
+  if (plan && pos.repeat) bits.push(`repeat ${pos.repeat}${plan.times ? ` of ${plan.times}` : ''}`);
+  return bits.join(' · ');
+}
+
 // ── Overview of every step ──────────────────────────────────────────────────
 // Your place in the pattern is the first step not yet done. Ticking a step also ticks
 // everything before it, so you can skip quickly through what you've already knitted.
@@ -975,8 +986,73 @@ function overview(p) {
 
 const ROW_RE = /\b(?:rows?|rnds?|rounds?)\s*(\d+)(?:\s*(?:-|–|to|and)\s*(\d+))?/i;
 // When the row being worked matches a "Row N" instruction, jump to it.
-function autoStep(s) {
+// ── Repeats ─────────────────────────────────────────────────────────────────
+// Steps are the pattern's row instructions ("Row 3", "Row 4"); a line like "Repeat Rows 3–4
+// 7 (8) 8 (9) … more times" says how often they're worked. From that we know how many rows
+// the part has, which pattern row the knitter is on and which repeat it is.
+const WORD_TIMES = { once: 1, twice: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+const rowLabelOf = it => Number((it?.highlight || it?.original || '').match(/^\s*(?:rows?|rnds?|rounds?)\s*(\d+)/i)?.[1]) || null;
+
+function pickForSize(p, text) {
+  const nums = runNums(text).map(n => Number(n[0]));
+  if (nums.length === 1) return nums[0];
+  const idx = sizeIndexOf(p);
+  return idx != null && nums.length === sizeCountOf(p) ? nums[idx] : null;
+}
+
+function repeatPlan(p, s) {
+  const list = s.instructions || [];
+  const labels = list.map(rowLabelOf);
+  const last = Math.max(0, ...labels.filter(Boolean));
+  for (let k = 0; k < list.length; k++) {
+    const m = (list[k].original || '').match(/(?:work|rep(?:eat)?)\s+(?:the\s+)?(?:rows?|rnds?|rounds?)\s*(\d+)\s*(?:-|–|to|and|&)\s*(\d+)(.*)/i);
+    if (!m || Number(m[2]) < Number(m[1])) continue;
+    const from = Number(m[1]), to = Number(m[2]), tail = m[3].toLowerCase();
+    let times = null;
+    const word = tail.match(/\b(once|twice|three|four|five|six|seven|eight|nine|ten)\b/);
+    const num = tail.match(/((?:\d+(?:\.\d+)?[\s(\[\]),/]*)+?)\s*(more\s+)?times/);
+    if (num) times = pickForSize(p, num[1]);
+    else if (word && !/until/.test(tail.slice(0, word.index))) times = WORD_TIMES[word[1]];
+    if (times != null && num?.[2]) times += 1; // "more times": the rows were already worked once
+    const block = to - from + 1;
+    const total = times != null && last >= to ? (from - 1) + block * times + (last - to) : null;
+    return { from, to, block, times, total, labels, until: times == null && /until/.test(tail) };
+  }
+  return null;
+}
+
+// Where the knitter is for a given row of the part (1-based).
+function rowPosition(plan, n) {
+  if (!plan || n < plan.from) return { label: n, repeat: null };
+  const into = n - plan.from;
+  if (plan.times == null || into < plan.block * plan.times) return { label: plan.from + (into % plan.block), repeat: Math.floor(into / plan.block) + 1 };
+  return { label: plan.to + (into - plan.block * plan.times) + 1, repeat: null };
+}
+
+function planText(plan, unit) {
+  if (!plan) return '';
+  const one = unitOne(unit), many = unit[0].toUpperCase() + unit.slice(1);
+  const parts = [];
+  if (plan.from > 1) parts.push(`${many} 1–${plan.from - 1} once`);
+  parts.push(`${many} ${plan.from}–${plan.to} ${plan.times != null ? `× ${plan.times}` : 'repeated until the pattern says to stop'}`);
+  if (plan.labels.some(l => l > plan.to)) parts.push(`${one[0].toUpperCase()}${one.slice(1)} ${plan.to + 1}${Math.max(...plan.labels.filter(Boolean)) > plan.to + 1 ? `–${Math.max(...plan.labels.filter(Boolean))}` : ''}`);
+  return parts.join(', then ').replace(', then then', ', then') + (plan.total ? ` · ${plan.total} ${unit} in this part` : '');
+}
+
+// Total rows in a part: worked out from the repeat when possible, else what the guide says.
+function partTarget(p, s) {
+  if (s.progress?.type === 'none') return null;
+  return repeatPlan(p, s)?.total || Number(s.totalRows) || Number(s.progress?.target) || null;
+}
+
+// Move to the instruction for the row being worked.
+function autoStep(s, p) {
   const n = (s.currentProgress || 0) + 1;
+  const plan = p ? repeatPlan(p, s) : null;
+  if (plan) {
+    const i = plan.labels.indexOf(rowPosition(plan, n).label);
+    if (i !== -1) { s.currentStep = i; return; }
+  }
   const i = (s.instructions || []).findIndex(it => {
     const m = (it.highlight || it.original || '').match(ROW_RE);
     return m && n >= Number(m[1]) && n <= Number(m[2] || m[1]);
@@ -987,7 +1063,9 @@ function autoStep(s) {
 function guided(p, awake) {
   const g = p.guide, secs = g.sections, s = currentSection(p), idx = secs.indexOf(s);
   const unit = s.progress?.label || 'rows';
-  const hasTarget = s.progress?.type !== 'none' && Number(s.progress?.target) > 0;
+  const target = partTarget(p, s);
+  const hasTarget = !!target;
+  const plan = repeatPlan(p, s);
   s.counters ||= [];
 
   const instrBox = h('div', {});
@@ -1009,12 +1087,12 @@ function guided(p, awake) {
   })));
 
   const counter = counterBar({
-    label: `${unit[0].toUpperCase()}${unit.slice(1)} done`,
+    label: `${unit[0].toUpperCase()}${unit.slice(1)} done in this part`,
     get: () => s.currentProgress || 0, set: v => { s.currentProgress = v; },
-    target: hasTarget ? Number(s.progress.target) : null,
+    target: hasTarget ? target : null,
     onChange: (v, d) => {
-      autoStep(s); save(); refresh();
-      if (d > 0 && hasTarget && v >= Number(s.progress.target) && !s.isComplete) finishedPart(p, s);
+      autoStep(s, p); save(); refresh();
+      if (d > 0 && hasTarget && v >= target && !s.isComplete) finishedPart(p, s, target);
     },
   });
   knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => move(1), prev: () => move(-1) };
@@ -1034,6 +1112,7 @@ function guided(p, awake) {
     parts,
     h('div', { class: 'part-head' },
       h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`), h('h2', {}, s.title)),
+    s.plan || plan ? h('p', { class: 'part-plan' }, s.plan ? sized(p, s.plan) : planText(plan, unit)) : null,
     s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, sized(p, s.description || ''),
       s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, sized(p, s.endStitchCount)), '.'] : null) : null,
     (s.warnings || []).map(w => h('p', { class: 'watch' }, w)),
@@ -1095,11 +1174,11 @@ function nextPreview(p, s) {
   return after ? h('p', { class: 'next-up' }, h('b', {}, 'Next part: '), after.title) : null;
 }
 
-async function finishedPart(p, s) {
+async function finishedPart(p, s, target = partTarget(p, s)) {
   const unit = s.progress?.label || 'rows';
   const secs = p.guide.sections;
   const next = secs.slice(secs.indexOf(s) + 1).find(x => !x.isComplete);
-  const ok = await choose(`That’s all ${s.progress.target} ${unit}`,
+  const ok = await choose(`That’s all ${target} ${unit}`,
     s.endStitchCount
       ? `You’ve reached the end of “${s.title}”. Count your stitches before moving on: you should have ${s.endStitchCount}.`
       : `You’ve reached the end of “${s.title}”. If the pattern gives a stitch count, check it now.`,
@@ -1659,8 +1738,8 @@ function instrCard(p, s, move) {
       withVids.map(x => h('button', { class: 'watch-btn', onclick: () => playVideos(`Videos for ${x.m.name || x.m.abbr}`, x.vids, x.m) }, icon('play'), x.m.name || x.m.abbr)),
       partOnly.map(v => h('button', { class: 'watch-btn', onclick: () => watchVideo(v) }, icon('play'), v.title)))) : null;
   const card = h('div', { class: 'step' },
-    h('div', { class: 'step-top' }, h('span', {}, `Step ${i + 1} of ${list.length}`),
-      s.progress?.type !== 'none' ? h('span', {}, `Now on ${unitOne(unit)} ${(s.currentProgress || 0) + 1}`) : null),
+    h('div', { class: 'step-top' }, h('span', {}, `Instruction ${i + 1} of ${list.length}`),
+      s.progress?.type !== 'none' ? h('span', {}, stepPosition(p, s, unit)) : null),
     it.plain && it.plain !== pat ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
     pat ? h('div', { class: 'step-pattern' },
       h('div', { class: 'step-label-row' }, h('span', { class: 'step-label' }, 'Pattern'),
@@ -1730,7 +1809,7 @@ async function retrySection(p, s) {
   s._loading = true; render();
   try {
     const r = await AI.sectionInstructions(text, p.guide.sections, p.guide.sections.indexOf(s), p.guide.sizeChosen);
-    s.instructions = r.instructions; s.warnings = r.warnings; s.endStitchCount = r.endStitchCount; delete s.loadError;
+    Object.assign(s, { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount, plan: r.plan, totalRows: r.totalRows }); delete s.loadError;
   } catch (e) { s.loadError = e.message; toast(e.message); }
   s._loading = false; save(); render();
 }
@@ -1864,7 +1943,7 @@ async function buildGuide(p, text, answers, sizePick) {
       prog.set(`Part ${i + 1} of ${n}`, 5 + Math.round(i / n * 95), s.title);
       try {
         const r = await AI.sectionInstructions(text, plan.sections, i, plan.sizeChosen);
-        s.instructions = r.instructions; s.warnings = r.warnings; s.endStitchCount = r.endStitchCount;
+        Object.assign(s, { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount, plan: r.plan, totalRows: r.totalRows });
       } catch (e) { s.loadError = e.message; failed++; }
       save();
     }
@@ -1875,7 +1954,7 @@ async function buildGuide(p, text, answers, sizePick) {
       prog.set(`Trying part ${i + 1} again`, 98, s.title);
       try {
         const r = await AI.sectionInstructions(text, plan.sections, i, plan.sizeChosen);
-        Object.assign(s, { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount });
+        Object.assign(s, { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount, plan: r.plan, totalRows: r.totalRows });
         delete s.loadError; failed--;
       } catch (e) { s.loadError = e.message; }
       save();
@@ -1910,7 +1989,7 @@ async function refixGuide(p) {
   let failed = 0;
   for (let i = 0; i < secs.length; i++) {
     prog.set(`Part ${i + 1} of ${secs.length}`, Math.round(i / secs.length * 100), secs[i].title);
-    try { const r = await AI.sectionInstructions(text, secs, i, p.guide.sizeChosen); Object.assign(secs[i], { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount }); delete secs[i].loadError; }
+    try { const r = await AI.sectionInstructions(text, secs, i, p.guide.sizeChosen); Object.assign(secs[i], { instructions: r.instructions, warnings: r.warnings, endStitchCount: r.endStitchCount, plan: r.plan, totalRows: r.totalRows }); delete secs[i].loadError; }
     catch { failed++; }
     save();
   }

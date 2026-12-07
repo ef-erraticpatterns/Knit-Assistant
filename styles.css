@@ -397,3 +397,4 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .size-run { color: var(--muted); font-weight: 500; }
 .size-other { opacity: .75; }
 .count-line .size-pick, .part-desc .size-pick, .next-up .size-pick { padding: 0 4px; }
+.part-plan { margin: -10px 0 0; font: 600 15px/1.45 var(--body); color: var(--ink); }
