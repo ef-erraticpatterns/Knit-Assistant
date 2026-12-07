@@ -1789,7 +1789,7 @@ function rowMath(text, before) {
     if (middle < 0) return null;
     Object.assign(rest, { consume: middle, produce: middle, label: `${rest.stitch}${middle}` });
   } else if (used(toks) !== before) return null;
-  return { parts: toks.map(x => x.label), before, after: toks.reduce((a, x) => a + x.produce, 0) };
+  return { parts: toks.map(x => x.label), toks, before, after: toks.reduce((a, x) => a + x.produce, 0) };
 }
 
 // Stitches at the start of the part: the previous part's end count, or this part's cast-on.
@@ -1840,6 +1840,65 @@ function fixCount(p, s, n) {
       s.stitchFix = { row: n, count: v }; p.updatedAt = now(); save(); closeSheet(); render();
     } }, 'Use my count')));
 }
+// ── Marker view ─────────────────────────────────────────────────────────────
+// Shaping worked at both edges reads more simply with a marker on each side of the middle:
+// "purl to marker, m1lp, slip marker, purl 33, slip marker, m1rp, purl to end".
+const isIncrease = x => x.rest == null && x.produce > x.consume;
+const isEdgeCount = x => x && x.rest == null && /^[kp]\d+$/i.test(x.label || '');
+function markerize(m) {
+  const t = m?.toks;
+  if (!t || t.length < 3 || !isEdgeCount(t[0]) || !isEdgeCount(t[t.length - 1])) return null;
+  let a = 1, b = t.length - 1;
+  while (a < b && isIncrease(t[a])) a++;
+  while (b - 1 >= a && isIncrease(t[b - 1])) b--;
+  const lead = t.slice(1, a), trail = t.slice(b, t.length - 1), middle = t.slice(a, b);
+  if (!lead.length && !trail.length) return null;
+  const verb = /^k/i.test(t[0].label) ? 'knit' : 'purl';
+  const say = x => (x.rest != null || /^[kp]\d+$/i.test(x.label) ? `${/^k/i.test(x.label) ? 'knit' : 'purl'} ${x.label.slice(1)}` : x.label);
+  const parts = [`${verb} to marker`, ...lead.map(say), 'slip marker', ...middle.map(say), 'slip marker', ...trail.map(say), `${verb} to end`];
+  return { text: parts.join(', ').replace(/^./, c => c.toUpperCase()) + '.', middle: middle.reduce((s2, x) => s2 + x.consume, 0) };
+}
+const sideOf = it => (/\(\s*RS\s*\)/i.test(it?.original || '') ? 'RS' : /\(\s*WS\s*\)/i.test(it?.original || '') ? 'WS' : null);
+
+function markerView(p, s, plan, g, n, pos) {
+  const list = s.instructions || [];
+  const blockEnd = plan.times ? plan.from + plan.block * plan.times - 1 : null;
+  // One recipe per side, taken from the first row of that side in the repeat, at its own stitch count.
+  const recipes = {};
+  for (const i of g.idxs) {
+    const side = sideOf(list[i]);
+    if (!side || recipes[side]) continue;
+    const label = rowLabelOf(list[i]);
+    const r = markerize(rowMath(rowTextFor(plan, list[i], label), stitchesBefore(p, s, label)));
+    if (r) recipes[side] = r;
+  }
+  if (!Object.keys(recipes).length) return null;
+  const inBlock = pos.repeat != null;
+  const curSide = inBlock ? sideOf(list[g.idxs.find(i => rowLabelOf(list[i]) === pos.label)]) : null;
+  const middle = Object.values(recipes)[0].middle;
+  const after = r => stitchesBefore(p, s, r + 1);
+  const left = inBlock && blockEnd ? blockEnd - n + 1 : null;
+  const nowAfter = inBlock ? after(n) : null;
+  const split = total => (Number.isFinite(total) && (total - middle) % 2 === 0 ? ` (${(total - middle) / 2} · ${middle} · ${(total - middle) / 2})` : '');
+  const rows = inBlock && blockEnd ? Array.from({ length: blockEnd - n + 1 }, (_, k) => n + k) : [];
+  return h('div', { class: 'marker-view' },
+    h('p', { class: 'hint small', style: 'margin:0' }, `A marker on each side of the middle ${middle} stitches. Increases go on the outside of the markers, so the markers never move.`),
+    ['RS', 'WS'].filter(x => recipes[x]).map(side => h('div', { class: `recipe${side === curSide ? ' now' : ''}` },
+      h('span', { class: 'step-label' }, side === 'RS' ? 'Right-side rows' : 'Wrong-side rows', side === curSide ? ' · this row' : ''),
+      h('p', {}, recipes[side].text))),
+    inBlock ? h('div', { class: 'recipe-status' },
+      h('p', {}, `Row ${n}`, left != null ? (left === 1 ? ' · the last row of this shaping' : ` · ${left} rows to go, counting this one`) : ''),
+      Number.isFinite(nowAfter) ? h('p', {}, 'After this row: ', h('b', {}, `${nowAfter} sts`), split(nowAfter),
+        h('button', { class: 'link-btn muted', style: 'margin-left:10px', onclick: () => fixCount(p, s, n) }, 'My count is different')) : null) : null,
+    rows.length > 1 && Number.isFinite(after(n)) ? h('details', { class: 'count-table' }, h('summary', {}, 'Stitch counts for the rows ahead'),
+      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Row'), h('th', {}, 'Side'), h('th', {}, 'After the row'), h('th', {}, 'Edge · middle · edge'))),
+        h('tbody', {}, rows.map(r => {
+          const tot = after(r), lab = rowPosition(plan, r).label;
+          const it = list[g.idxs.find(i => rowLabelOf(list[i]) === lab)];
+          return h('tr', { class: r === n ? 'now' : '' }, h('td', {}, String(r)), h('td', {}, sideOf(it) || ''), h('td', {}, Number.isFinite(tot) ? `${tot} sts` : '–'), h('td', {}, split(tot).replace(/[()]/g, '').trim()));
+        }))))) : null);
+}
+
 function stitchLine(p, s, it, n) {
   const before = stitchesBefore(p, s, n);
   const m = rowMath(rowTextFor(repeatPlan(p, s), it, n), before);
@@ -1893,10 +1952,13 @@ function instrCard(p, s, move) {
     const curIdx = inBlock ? g.idxs.find(i => rowLabelOf(list[i]) === pos.label) : null;
     const moves = [];
     g.idxs.forEach(i => movesIn(list[i]).forEach(m => { if (!moves.some(x => x.abbr.toLowerCase() === m.abbr.toLowerCase())) moves.push(m); }));
+    const markers = ui.patternRows ? null : markerView(p, s, plan, g, n, pos);
     body = [
       h('p', { class: 'group-title' }, `${unitCap} ${plan.from}–${plan.to}`, plan.times ? ` · ${plan.times} times` : ' · repeat', plan.grow ? ' · edges grow 1 each row' : '',
         inBlock ? h('span', { class: 'group-rep' }, ` · now repeat ${pos.repeat}${plan.times ? ` of ${plan.times}` : ''}`) : null),
-      h('div', { class: 'step-pattern' }, patternLabelRow(p, s, g.idxs[0]),
+      markers || ui.patternRows ? h('div', { class: 'row-btns' }, h('button', { class: 'link-btn', onclick: () => { ui.patternRows = !ui.patternRows; render(); } },
+        ui.patternRows ? 'Show with markers' : 'Show the pattern’s rows')) : null,
+      markers || h('div', { class: 'step-pattern' }, patternLabelRow(p, s, g.idxs[0]),
         g.idxs.map(i => {
           const it = list[i], now = i === curIdx;
           // With growing edges, show each row as it is in this repeat (Row 9: K10 …), not the first one.
