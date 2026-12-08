@@ -1777,6 +1777,14 @@ function parseMove(t) {
   for (const [re, c, pr] of MOVE_STS) if (re.test(word)) return { consume: c, produce: pr, label: t.trim().split(/\s+/)[0] };
   return null;
 }
+// Stitches gained or lost in a row, even when the starting count isn't known.
+function rowDelta(text) {
+  const body = String(text || '').replace(/^[^:]*:\s*/, '').replace(/[.\s]+$/, '');
+  const toks = body.split(/,\s*/).filter(Boolean).map(parseMove);
+  if (!toks.length || toks.some(x => !x)) return null;
+  return toks.reduce((a, x) => a + (x.rest != null ? 0 : x.produce - x.consume), 0);
+}
+
 function rowMath(text, before) {
   if (!Number.isFinite(before)) return null;
   const body = String(text || '').replace(/^[^:]*:\s*/, '').replace(/[.\s]+$/, '');
@@ -1795,9 +1803,15 @@ function rowMath(text, before) {
 }
 
 // Stitches at the start of the part: the previous part's end count, or this part's cast-on.
-function stitchStart(p, s) {
+function stitchStart(p, s, depth = 0) {
   const secs = p.guide.sections, prev = secs[secs.indexOf(s) - 1];
   if (prev?.endStitchCount) { const v = pickForSize(p, String(prev.endStitchCount).match(SIZE_RUN)?.[0] || prev.endStitchCount); if (v) return v; }
+  // Otherwise carry the count on from the end of the previous part, if it can be worked out.
+  if (prev && depth < 30) {
+    const end = partTarget(p, prev);
+    const v = end ? stitchesBefore(p, prev, end + 1, depth + 1) : null;
+    if (Number.isFinite(v)) return v;
+  }
   for (const it of s.instructions || []) {
     if (rowLabelOf(it) || !/cast on|\bco\b/i.test(it.original || '')) continue;
     const run = [...(it.original.match(SIZE_RUN) || [])].find(r => isSizeRun(r)) || it.original.match(/cast on\s+(\d+)/i)?.[1];
@@ -1819,8 +1833,8 @@ function rowTextFor(plan, it, n) {
     .replace(/([kp])(\d+)(\.?\s*)$/i, (_, a, d, e) => a + (Number(d) + shift) + e);
 }
 
-function stitchesBefore(p, s, n) {
-  let st = stitchStart(p, s), r0 = 1;
+function stitchesBefore(p, s, n, depth = 0) {
+  let st = stitchStart(p, s, depth), r0 = 1;
   if (s.stitchFix && s.stitchFix.row <= n) { st = s.stitchFix.count; r0 = s.stitchFix.row; }
   if (!Number.isFinite(st)) return null;
   const plan = repeatPlan(p, s), list = s.instructions || [];
@@ -1882,7 +1896,6 @@ function markerView(p, s, plan, g, n, pos) {
   const left = inBlock && blockEnd ? blockEnd - n + 1 : null;
   const nowAfter = inBlock ? after(n) : null;
   const split = total => (Number.isFinite(total) && (total - middle) % 2 === 0 ? ` (${(total - middle) / 2} · ${middle} · ${(total - middle) / 2})` : '');
-  const rows = inBlock && blockEnd ? Array.from({ length: blockEnd - n + 1 }, (_, k) => n + k) : [];
   return h('div', { class: 'marker-view' },
     h('p', { class: 'hint small', style: 'margin:0' }, `A marker on each side of the middle ${middle} stitches. Increases go on the outside of the markers, so the markers never move.`),
     ['RS', 'WS'].filter(x => recipes[x]).map(side => h('div', { class: `recipe${side === curSide ? ' now' : ''}` },
@@ -1892,13 +1905,46 @@ function markerView(p, s, plan, g, n, pos) {
       h('p', {}, `Row ${n}`, left != null ? (left === 1 ? ' · the last row of this shaping' : ` · ${left} rows to go, counting this one`) : ''),
       Number.isFinite(nowAfter) ? h('p', {}, 'After this row: ', h('b', {}, `${nowAfter} sts`), split(nowAfter),
         h('button', { class: 'link-btn muted', style: 'margin-left:10px', onclick: () => fixCount(p, s, n) }, 'My count is different')) : null) : null,
-    rows.length > 1 && Number.isFinite(after(n)) ? h('details', { class: 'count-table' }, h('summary', {}, 'Stitch counts for the rows ahead'),
-      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Row'), h('th', {}, 'Side'), h('th', {}, 'After the row'), h('th', {}, 'Edge · middle · edge'))),
-        h('tbody', {}, rows.map(r => {
-          const tot = after(r), lab = rowPosition(plan, r).label;
-          const it = list[g.idxs.find(i => rowLabelOf(list[i]) === lab)];
-          return h('tr', { class: r === n ? 'now' : '' }, h('td', {}, String(r)), h('td', {}, sideOf(it) || ''), h('td', {}, Number.isFinite(tot) ? `${tot} sts` : '–'), h('td', {}, split(tot).replace(/[()]/g, '').trim()));
-        }))))) : null);
+    null);
+}
+
+// ── Row by row ──────────────────────────────────────────────────────────────
+// Every row of a shaping part with what to do in the knitter's numbers and the stitch count
+// after it. Parts where nothing changes (plain stockinette) don't get one.
+function rowTable(p, s) {
+  const list = s.instructions || [];
+  const plan = repeatPlan(p, s);
+  const total = partTarget(p, s) || Math.max(0, ...list.map(rowLabelOf).filter(Boolean));
+  if (!total || total > 400) return null;
+  const n = (s.currentProgress || 0) + 1;
+  let st = stitchStart(p, s);
+  const rows = [];
+  for (let r = 1; r <= total; r++) {
+    if (s.stitchFix?.row === r) st = s.stitchFix.count;
+    const label = rowPosition(plan, r).label;
+    const idx = plan?.idxs?.find(x => plan.labels[x] === label) ?? list.findIndex(it => rowLabelOf(it) === label);
+    const it = list[idx];
+    if (!it) { rows.push({ r }); st = NaN; continue; }
+    const text = rowTextFor(plan, it, r);
+    const m = rowMath(text, st);
+    rows.push({ r, side: sideOf(it), what: m ? m.parts.join(' · ') : text.replace(/^[^:]*:\s*/, ''), change: m ? m.after - m.before : rowDelta(text), after: m?.after });
+    st = m ? m.after : NaN;
+  }
+  if (!rows.some(x => x.change)) return null;
+  const sign = c => (c > 0 ? `+${c}` : c < 0 ? `−${-c}` : '');
+  const table = h('details', { class: 'count-table row-table', open: !!ui.rowTableOpen },
+    h('summary', {}, `Row by row (${total} rows)`),
+    h('div', { class: 'scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Row'), h('th', {}, 'Side'), h('th', {}, 'What to do'), h('th', {}, 'Change'), h('th', {}, 'After'))),
+      h('tbody', {}, rows.map(x => h('tr', { class: `${x.r === n ? 'now' : ''}${x.r < n ? ' done' : ''}` },
+        h('td', {}, String(x.r)), h('td', {}, x.side || ''), h('td', { class: 'what' }, x.what || '–'),
+        h('td', { class: x.change > 0 ? 'up' : x.change < 0 ? 'down' : '' }, sign(x.change)),
+        h('td', {}, Number.isFinite(x.after) ? `${x.after} sts` : '–')))))));
+  table.addEventListener('toggle', () => {
+    ui.rowTableOpen = table.open;
+    if (table.open) requestAnimationFrame(() => table.querySelector('tr.now')?.scrollIntoView({ block: 'nearest' }));
+  });
+  return table;
 }
 
 function stitchLine(p, s, it, n) {
@@ -1993,6 +2039,7 @@ function instrCard(p, s, move) {
     h('div', { class: 'step-top' }, h('span', {}, `Step ${gi + 1} of ${groups.length}`),
       s.progress?.type !== 'none' ? h('span', {}, stepPosition(p, s, unit)) : null),
     ...body,
+    rowTable(p, s),
     groups.length > 1 ? h('div', { class: 'stepnav' },
       h('button', { class: 'nav-btn', disabled: gi === 0, onclick: () => move(-1) }, '← Previous'),
       h('button', { class: 'nav-btn primary', disabled: gi === groups.length - 1, onclick: () => move(1) }, 'Next step →')) : null);
