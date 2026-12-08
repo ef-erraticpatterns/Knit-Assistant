@@ -427,3 +427,5 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .count-table th { text-align: left; font: 600 12px var(--body); color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .count-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .count-table tr.now td { font-weight: 700; color: var(--blue); }
+.time-line { margin: 0; text-align: center; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wrap > .time-line { text-align: left; }

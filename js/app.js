@@ -186,8 +186,8 @@ const ui = {
 };
 let lastKey = '';
 
-function go(tab) { ui.tab = tab; ui.projectId = null; lsSet('ka-tab', tab); render(); }
-function openProject(id) { ui.tab = 'projects'; ui.projectId = id; lsSet('ka-tab', 'projects'); render(); }
+function go(tab) { tickTime(false); ui.tab = tab; ui.projectId = null; lsSet('ka-tab', tab); render(); }
+function openProject(id) { tickTime(false); ui.tab = 'projects'; ui.projectId = id; lsSet('ka-tab', 'projects'); render(); }
 function knit(p, sectionId) {
   state.activeId = p.id;
   if (sectionId && p.guide) p.guide.currentId = sectionId;
@@ -518,6 +518,7 @@ function viewProject(p) {
     (p.designer || safeUrl(p.url)) ? h('div', { class: 'meta' }, p.designer || null,
       safeUrl(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, 'Pattern page') : null) : null,
     p.sizes ? h('div', { class: 'small' }, h('b', {}, 'Size: '), p.sizes) : null,
+    p.timeSpent ? timeLine(p) : null,
     palette.length ? h('div', { class: 'meta small' }, palette.map(c => h('span', {},
       h('span', { class: 'dotc', style: `background:${c.hex}` }), c.name || ''))) : null,
     cta,
@@ -734,7 +735,7 @@ function viewKnitting() {
     themeBtn(),
     iconBtn('focus', 'Focus mode', () => setFocus(true)),
     iconBtn('swap', 'Switch project', () => openSheet('Switch project', pickProject())), gearBtn());
-  const awake = 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null;
+  const awake = h('div', {}, timeLine(p), 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null);
   return p.guide?.sections?.length ? guided(p, awake) : countersOnly(p, awake);
 }
 
@@ -1635,6 +1636,7 @@ const CMD = {
 };
 
 function voiceCommand(text) {
+  markActive();
   if (CMD.stop.test(text)) { stopVoice(); toast('Voice counting is off'); return; }
   if (!knitControls) return;
   if (CMD.next.test(text)) knitControls.next?.();
@@ -2494,6 +2496,50 @@ function syncCard() {
       } catch (err) { msg.textContent = err.message; b.disabled = false; }
     } }, 'Connect'));
 }
+
+// ── Time spent knitting ─────────────────────────────────────────────────────
+// Counts while a project's Knitting screen or page is on screen. Sleep, other apps and
+// 20 minutes without a tap don't count (the Knitting screen keeps the iPad awake).
+const IDLE_MS = 20 * 60 * 1000;
+let lastTick = Date.now(), lastActive = Date.now(), lastTimeSave = Date.now();
+const markActive = () => { lastActive = Date.now(); };
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, markActive, { passive: true, capture: true }));
+const localDay = () => new Date().toLocaleDateString('sv');
+function timedProject() {
+  if (document.visibilityState !== 'visible') return null;
+  if (ui.tab === 'knitting') return project(state.activeId);
+  if (ui.tab === 'projects' && ui.projectId) return project(ui.projectId);
+  return null;
+}
+function tickTime(final) {
+  const t = Date.now(), dt = Math.min(t - lastTick, 2 * 60 * 1000);
+  lastTick = t;
+  const p = timedProject();
+  if (p && dt > 0 && t - lastActive < IDLE_MS) {
+    p.timeSpent = (p.timeSpent || 0) + dt;
+    (p.timeLog ||= {})[localDay()] = (p.timeLog[localDay()] || 0) + dt;
+    document.querySelectorAll('[data-time]').forEach(el => { if (el.dataset.time === p.id) el.textContent = timeText(p); });
+  }
+  // Save every few minutes rather than every tick, so syncing doesn't run constantly.
+  if (p && (final || t - lastTimeSave > 5 * 60 * 1000)) { lastTimeSave = t; save(); }
+}
+setInterval(() => tickTime(false), 30 * 1000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') tickTime(true);
+  else { lastTick = Date.now(); markActive(); }
+});
+
+function fmtDuration(ms) {
+  const min = Math.round((ms || 0) / 60000);
+  if (min < 1) return 'under a minute';
+  const hh = Math.floor(min / 60), mm = min % 60;
+  return hh ? `${hh} h${mm ? ` ${mm} min` : ''}` : `${mm} min`;
+}
+function timeText(p) {
+  const today = p.timeLog?.[localDay()] || 0;
+  return `Time on this project: ${fmtDuration(p.timeSpent)}${today >= 60000 ? ` · today ${fmtDuration(today)}` : ''}`;
+}
+const timeLine = p => h('p', { class: 'time-line', 'data-time': p.id }, timeText(p));
 
 // ── Start ───────────────────────────────────────────────────────────────────
 setSavedHandler(() => scheduleSync());
