@@ -437,3 +437,15 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .row-table thead th { position: sticky; top: 0; background: var(--surface); }
 
 .time-chip { align-self: flex-start; display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: var(--sunk); color: var(--muted); font: 500 13px var(--body); font-variant-numeric: tabular-nums; }
+
+/* Modifications: always orange, so the knitter's own changes stand apart from the pattern. */
+.mod-tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); font: 600 12px var(--body); vertical-align: 1px; }
+.mod-card > .mod-tag { margin-left: 0; align-self: flex-start; }
+.mods { display: flex; flex-direction: column; gap: 8px; }
+.mod-box { border-left: 4px solid var(--warn); background: var(--warn-soft); border-radius: 10px; padding: 10px 12px; }
+.mod-box p { margin: 4px 0 0; line-height: 1.45; }
+.mod-label { font: 600 12px var(--body); color: var(--warn); text-transform: uppercase; letter-spacing: .04em; }
+.mod-from { font-size: 13px; color: var(--muted); }
+.mod-part { border-top: 1px solid var(--line); padding-top: 8px; }
+.mod-part p { margin: 4px 0 0; }
+.seg-part.mod { box-shadow: 0 0 0 2px var(--warn); }
