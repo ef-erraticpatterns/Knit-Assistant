@@ -429,3 +429,9 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .count-table tr.now td { font-weight: 700; color: var(--blue); }
 .time-line { margin: 0; text-align: center; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrap > .time-line { text-align: left; }
+.row-table td.what { white-space: normal; min-width: 220px; }
+.row-table td.up { color: var(--good); font-weight: 700; }
+.row-table td.down { color: var(--blue); font-weight: 700; }
+.row-table tr.done td { color: var(--muted); }
+.row-table .scroll { max-height: 60dvh; overflow: auto; }
+.row-table thead th { position: sticky; top: 0; background: var(--surface); }
