@@ -435,3 +435,5 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .row-table tr.done td { color: var(--muted); }
 .row-table .scroll { max-height: 60dvh; overflow: auto; }
 .row-table thead th { position: sticky; top: 0; background: var(--surface); }
+
+.time-chip { align-self: flex-start; display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: var(--sunk); color: var(--muted); font: 500 13px var(--body); font-variant-numeric: tabular-nums; }

@@ -1,4 +1,4 @@
-const CACHE = 'knit-assistant-v7';
+const CACHE = 'knit-assistant-v8';
 const ASSETS = ['./', 'index.html', 'styles.css', 'js/app.js', 'js/store.js', 'js/ai.js', 'js/glossary.js', 'js/sync.js', 'widget.js', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {

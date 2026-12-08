@@ -735,7 +735,7 @@ function viewKnitting() {
     themeBtn(),
     iconBtn('focus', 'Focus mode', () => setFocus(true)),
     iconBtn('swap', 'Switch project', () => openSheet('Switch project', pickProject())), gearBtn());
-  const awake = h('div', {}, timeLine(p), 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null);
+  const awake = h('div', {}, p.guide?.sections?.length ? null : timeLine(p), 'wakeLock' in navigator ? h('p', { class: 'awake' }, 'Your screen stays on while this page is open.') : null);
   return p.guide?.sections?.length ? guided(p, awake) : countersOnly(p, awake);
 }
 
@@ -809,8 +809,8 @@ const themeBtn = () => iconBtn(isDark() ? 'sun' : 'moon', isDark() ? 'Switch to 
 
 // Focus mode hides everything but the step and the counter; it stays on until switched off.
 function setFocus(on) { ui.focus = on; lsSet('ka-focus', on ? '1' : '0'); render(); }
-const focusBar = (sub, title) => h('div', { class: 'focus-bar' },
-  h('div', {}, sub ? h('span', { class: 'part-of' }, sub) : null, h('h2', {}, title)),
+const focusBar = (sub, title, p) => h('div', { class: 'focus-bar' },
+  h('div', {}, sub ? h('span', { class: 'part-of' }, sub) : null, h('h2', {}, title), p ? timeChip(p) : null),
   themeBtn(),
   h('button', { class: 'nav-btn', onclick: () => setFocus(false) }, 'Exit focus'));
 
@@ -819,7 +819,7 @@ function countersOnly(p, awake) {
   const [main, ...rest] = p.counters;
   const counter = bigCounter({ label: main.label, get: () => main.value || 0, set: v => { main.value = v; }, target: main.target });
   knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1) };
-  if (ui.focus) return h('div', { class: 'wrap focus-wrap' }, focusBar('', p.name), counter,
+  if (ui.focus) return h('div', { class: 'wrap focus-wrap' }, focusBar('', p.name, p), counter,
     rest.length ? h('div', { class: 'minis' }, rest.map(c => miniCounter(c, p.counters, p))) : null);
   return h('div', { class: 'wrap' },
     counter,
@@ -1114,7 +1114,7 @@ function guided(p, awake) {
   knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => move(1), prev: () => move(-1) };
 
   if (ui.focus) return h('div', { class: 'wrap knit focus-wrap' },
-    focusBar(`${p.name} · Part ${idx + 1} of ${secs.length}`, s.title),
+    focusBar(`${p.name} · Part ${idx + 1} of ${secs.length}`, s.title, p),
     parts,
     instrBox,
     nextBox,
@@ -1127,7 +1127,7 @@ function guided(p, awake) {
   return h('div', { class: 'wrap knit' },
     parts,
     h('div', { class: 'part-head' },
-      h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`), h('h2', {}, s.title)),
+      h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`), h('h2', {}, s.title), timeChip(p)),
     s.plan || plan ? h('p', { class: 'part-plan' }, s.plan ? sized(p, s.plan) : planText(plan, unit)) : null,
     s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, sized(p, s.description || ''),
       s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, sized(p, s.endStitchCount)), '.'] : null) : null,
@@ -2565,7 +2565,7 @@ function tickTime(final) {
   if (p && dt > 0 && t - lastActive < IDLE_MS) {
     p.timeSpent = (p.timeSpent || 0) + dt;
     (p.timeLog ||= {})[localDay()] = (p.timeLog[localDay()] || 0) + dt;
-    document.querySelectorAll('[data-time]').forEach(el => { if (el.dataset.time === p.id) el.textContent = timeText(p); });
+    document.querySelectorAll('[data-time]').forEach(el => { if (el.dataset.time === p.id) el.textContent = el.dataset.short ? timeShort(p) : timeText(p); });
   }
   // Save every few minutes rather than every tick, so syncing doesn't run constantly.
   if (p && (final || t - lastTimeSave > 5 * 60 * 1000)) { lastTimeSave = t; save(); }
@@ -2586,6 +2586,11 @@ function timeText(p) {
   const today = p.timeLog?.[localDay()] || 0;
   return `Time on this project: ${fmtDuration(p.timeSpent)}${today >= 60000 ? ` · today ${fmtDuration(today)}` : ''}`;
 }
+function timeShort(p) {
+  const today = p.timeLog?.[localDay()] || 0;
+  return `⏱ ${fmtDuration(p.timeSpent)}${today >= 60000 && today < (p.timeSpent || 0) - 30000 ? ` · today ${fmtDuration(today)}` : ''}`;
+}
+const timeChip = p => h('span', { class: 'time-chip', 'data-time': p.id, 'data-short': '1', title: 'Time spent knitting this project (pauses after 20 minutes without a tap)' }, timeShort(p));
 const timeLine = p => h('p', { class: 'time-line', 'data-time': p.id }, timeText(p));
 
 // ── Start ───────────────────────────────────────────────────────────────────
