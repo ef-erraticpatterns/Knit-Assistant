@@ -357,6 +357,62 @@ ${text.slice(0, 24000)}`,
   return { instructions: result.instructions, warnings: result.warnings || [], endStitchCount: result.endStitchCount || '', plan: result.plan || '', totalRows: Number(result.totalRows) || 0 };
 }
 
+// Plan a change the knitter wants to make to the pattern, part by part.
+export async function planModification(project, wish) {
+  const secs = project.guide?.sections || [];
+  const cur = secs.find(x => x.id === project.guide?.currentId);
+  const list = secs.map((x, i) => {
+    const rows = (x.instructions || []).map((it, k) => `     step ${k + 1}: ${it.original || it.plain}`).join('\n');
+    return `${i + 1}. ${x.title}${x === cur ? `   ← knitter is here (${x.currentProgress || 0} ${x.progress?.label || 'rows'} done)` : ''}${x.isComplete ? '   (done)' : ''}\n${rows}`;
+  }).join('\n');
+  const raw = await ask(
+    `A knitter wants to change their pattern. Work out exactly what they need to do differently, part by part.
+
+Pattern: ${project.guide?.patternName || project.name}
+Size they are making: ${project.guide?.sizeChosen || 'unknown'}
+${project.notes ? `Their notes: ${project.notes.slice(0, 1500)}\n` : ''}
+Parts of the pattern, with their steps:
+${list.slice(0, 14000)}
+
+What they want to change:
+"${wish}"
+
+RULES:
+- Only list parts that actually change. Say clearly if the part they are on now needs nothing different.
+- Use the numbers for their size. Be concrete: rows, stitch counts, where to stop, what to cast on or join.
+- If something depends on their body or on a measurement you don't know, give the rule to work it out (e.g. "measure from shoulder to bust point") and put the question in "questions".
+- Mention materials the change needs (e.g. a different zip type or length).
+- Never invent rows the pattern doesn't have; describe the change relative to the pattern's own steps.
+
+Return ONLY valid JSON:
+{
+  "title": "short name, e.g. Zip to the chest, then knit in the round",
+  "summary": "2–3 plain sentences: what changes overall and why",
+  "now": "one sentence: does the part they are on now change? what to do there",
+  "questions": ["anything you need from them, or empty"],
+  "materials": "what to buy or change, or empty string",
+  "parts": [
+    { "part": 3, "change": "what to do differently in this part, with numbers", "steps": [ { "step": 2, "instead": "what to do instead of this step" } ] }
+  ]
+}
+
+Full pattern text:
+${(project.patternText || '').slice(0, 20000)}`,
+    'You are an expert knitting designer who helps knitters modify patterns safely. You are precise with numbers and honest about what you cannot know. Return ONLY valid JSON.',
+    8000
+  );
+  const r = parseJson(raw);
+  if (!r?.title || !Array.isArray(r.parts)) throw new Error('The plan couldn’t be read. Try again.');
+  return {
+    title: r.title, summary: r.summary || '', now: r.now || '', materials: r.materials || '',
+    questions: (r.questions || []).filter(Boolean),
+    parts: r.parts.map(x => ({
+      sectionId: secs[(Number(x.part) || 0) - 1]?.id, change: x.change || '',
+      steps: (x.steps || []).map(y => ({ step: (Number(y.step) || 0) - 1, instead: y.instead || '' })).filter(y => y.step >= 0 && y.instead),
+    })).filter(x => x.sectionId && (x.change || x.steps.length)),
+  };
+}
+
 export async function adviseDeviation(project, s, userText) {
   const instrText = (s.instructions || []).slice(0, 12)
     .map((it, i) => `${i + 1}. ${it.plain}${it.original ? `  [pattern: ${it.original}]` : ''}`).join('\n') || '(no instructions captured)';

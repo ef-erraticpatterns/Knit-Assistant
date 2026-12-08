@@ -961,7 +961,7 @@ function overview(p) {
       const doneCount = j < pos.j ? steps.length : j === pos.j ? pos.k : 0;
       list.append(h('button', { class: `ov-head ${j < pos.j ? 'done' : ''} ${j === pos.j ? 'now' : ''}`, 'aria-expanded': String(open),
         onclick: () => { if (opened.has(s.id)) opened.delete(s.id); else opened.add(s.id); paint(); } },
-      h('span', { class: 'ov-dot' }), h('span', { class: 'ov-title' }, `${j + 1}. ${s.title}`), h('em', {}, `${doneCount}/${steps.length}`)));
+      h('span', { class: 'ov-dot' }), h('span', { class: 'ov-title' }, `${j + 1}. ${s.title}`, modsFor(p, s).length ? h('span', { class: 'mod-tag' }, 'Modified') : null), h('em', {}, `${doneCount}/${steps.length}`)));
       if (!open) return;
       steps.forEach((it, k) => {
         const done = j < pos.j || (j === pos.j && k < pos.k);
@@ -1097,8 +1097,8 @@ function guided(p, awake) {
 
   // One thin segment per part: filled when done, accent for the part you're on.
   const parts = h('div', { class: 'parts', 'aria-label': 'Parts of the pattern' }, secs.map((x, i) => h('button', {
-    class: `seg-part${x === s ? ' on' : ''}${x.isComplete ? ' done' : ''}`,
-    'aria-label': `Part ${i + 1}: ${x.title}${x.isComplete ? ', done' : ''}`, title: x.title,
+    class: `seg-part${x === s ? ' on' : ''}${x.isComplete ? ' done' : ''}${modsFor(p, x).length ? ' mod' : ''}`,
+    'aria-label': `Part ${i + 1}: ${x.title}${x.isComplete ? ', done' : ''}${modsFor(p, x).length ? ', modified' : ''}`, title: x.title,
     onclick: () => { g.currentId = x.id; save(); render(); },
   })));
 
@@ -1116,6 +1116,7 @@ function guided(p, awake) {
   if (ui.focus) return h('div', { class: 'wrap knit focus-wrap' },
     focusBar(`${p.name} · Part ${idx + 1} of ${secs.length}`, s.title, p),
     parts,
+    modBoxes(p, s),
     instrBox,
     nextBox,
     s.counters.length ? h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s))) : null,
@@ -1127,7 +1128,9 @@ function guided(p, awake) {
   return h('div', { class: 'wrap knit' },
     parts,
     h('div', { class: 'part-head' },
-      h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`), h('h2', {}, s.title), timeChip(p)),
+      h('span', { class: 'part-of' }, `Part ${idx + 1} of ${secs.length}${s.isComplete ? ' · done' : ''}`, modsFor(p, s).length ? h('span', { class: 'mod-tag' }, 'Modified') : null),
+      h('h2', {}, s.title), timeChip(p)),
+    modBoxes(p, s),
     s.plan || plan ? h('p', { class: 'part-plan' }, s.plan ? sized(p, s.plan) : planText(plan, unit)) : null,
     s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, sized(p, s.description || ''),
       s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, sized(p, s.endStitchCount)), '.'] : null) : null,
@@ -1137,6 +1140,7 @@ function guided(p, awake) {
     h('div', { class: 'tools' },
       tool('Focus', () => setFocus(true)),
       tool('Overview', () => overview(p)),
+      tool((p.mods || []).length ? `Changes (${p.mods.length})` : 'Change', () => modsSheet(p)),
       tool('Videos', () => videosSheet(p, s, (s.instructions || [])[Math.min(s.currentStep || 0, Math.max(0, (s.instructions || []).length - 1))])),
       hasPattern(p) ? tool('Pattern', () => viewPattern(p, { sectionId: s.id, step: Math.min(s.currentStep || 0, Math.max(0, (s.instructions || []).length - 1)) })) : null,
       tool(noteCount ? `Notes (${noteCount})` : 'Notes', () => { ui.notesOpen = !ui.notesOpen; render(); }, ui.notesOpen),
@@ -2038,6 +2042,7 @@ function instrCard(p, s, move) {
   const card = h('div', { class: 'step' },
     h('div', { class: 'step-top' }, h('span', {}, `Step ${gi + 1} of ${groups.length}`),
       s.progress?.type !== 'none' ? h('span', {}, stepPosition(p, s, unit)) : null),
+    stepMods(p, s, g.idxs),
     ...body,
     rowTable(p, s),
     groups.length > 1 ? h('div', { class: 'stepnav' },
@@ -2053,6 +2058,88 @@ function instrCard(p, s, move) {
     if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) move(dx < 0 ? 1 : -1);
   }, { passive: true });
   return card;
+}
+
+// ── Modifications ───────────────────────────────────────────────────────────
+// Changes the knitter makes to the pattern. They're shown on top of the pattern, never instead of it,
+// and always tagged so it's clear what is the designer's and what is yours.
+const modsFor = (p, s) => (p.mods || []).flatMap(m => (m.parts || []).filter(x => x.sectionId === s.id).map(part => ({ mod: m, part })));
+
+function modBoxes(p, s) {
+  const list = modsFor(p, s).filter(({ part }) => part.change);
+  if (!list.length) return null;
+  return h('div', { class: 'mods' }, list.map(({ mod, part }) => h('div', { class: 'mod-box' },
+    h('span', { class: 'mod-label' }, 'Your modification · ', mod.title),
+    h('p', {}, sized(p, part.change)))));
+}
+
+function stepMods(p, s, idxs) {
+  const list = modsFor(p, s).flatMap(({ mod, part }) => (part.steps || []).filter(x => idxs.includes(x.step)).map(x => ({ mod, x })));
+  if (!list.length) return null;
+  return h('div', { class: 'mods' }, list.map(({ mod, x }) => h('div', { class: 'mod-box' },
+    h('span', { class: 'mod-label' }, 'Modification · instead of this step'),
+    h('p', {}, sized(p, x.instead)),
+    h('p', { class: 'mod-from' }, 'From “', mod.title, '”. The pattern’s own wording is below.'))));
+}
+
+function modCard(p, m, { preview = false } = {}) {
+  const secs = p.guide?.sections || [];
+  return h('div', { class: 'card mod-card' },
+    h('span', { class: 'mod-tag' }, preview ? 'Suggested modification' : 'Modification'),
+    h('h3', {}, m.title),
+    m.wish ? h('p', { class: 'muted small' }, 'You asked: “', m.wish, '”') : null,
+    m.summary ? h('p', {}, m.summary) : null,
+    m.now ? h('div', { class: 'note v-safe' }, h('span', { class: 'nl' }, 'Where you are now'), h('p', {}, m.now)) : null,
+    m.materials ? h('div', { class: 'note' }, h('span', { class: 'nl' }, 'You’ll need'), h('p', {}, m.materials)) : null,
+    m.questions?.length ? h('div', { class: 'note v-caution' }, h('span', { class: 'nl' }, 'To decide'), h('ul', {}, m.questions.map(q => h('li', {}, q)))) : null,
+    (m.parts || []).map(x => {
+      const sec = secs.find(y => y.id === x.sectionId);
+      if (!sec) return null;
+      return h('div', { class: 'mod-part' },
+        h('b', {}, `Part ${secs.indexOf(sec) + 1}: ${sec.title}`),
+        x.change ? h('p', {}, sized(p, x.change)) : null,
+        (x.steps || []).map(y => h('p', { class: 'small' }, h('span', { class: 'muted' }, `Step ${y.step + 1}: `), sized(p, y.instead))));
+    }));
+}
+
+function modsSheet(p) {
+  const secs = p.guide?.sections || [];
+  const cur = secs.find(x => x.id === p.guide.currentId) || secs[0];
+  const ta = h('textarea', { class: 'notes', style: 'min-height:90px', placeholder: 'What do you want to do differently? E.g. “Zip only down to the chest, then knit the body in the round.”' });
+  const out = h('div', {});
+  const pick = h('select', {}, secs.map((x, i) => h('option', { value: x.id, selected: x === cur }, `Part ${i + 1}: ${x.title}`)));
+  const paint = () => {
+    out.replaceChildren(...(p.mods || []).map(m => h('div', {}, modCard(p, m),
+      h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: () => {
+        if (!confirm(`Remove the modification “${m.title}”? The pattern itself isn’t changed.`)) return;
+        p.mods = p.mods.filter(x => x !== m); save(); paint(); render();
+      } }, 'Remove')))));
+  };
+  const planIt = async btn => {
+    const wish = ta.value.trim(); if (!wish) { ta.focus(); return; }
+    btn.disabled = true; btn.textContent = 'Working it out…';
+    try {
+      const m = { id: uid(), wish, ts: Date.now(), ...(await AI.planModification(p, wish)) };
+      const keep = h('button', { class: 'btn primary', onclick: () => { (p.mods ||= []).push(m); save(); ta.value = ''; paint(); render(); toast('Added. Changed parts are tagged “Modified”.'); } }, 'Add to my pattern');
+      out.prepend(h('div', {}, modCard(p, m, { preview: true }), h('div', { class: 'row-btns' }, keep,
+        h('button', { class: 'btn', onclick: e => e.target.closest('div').parentElement.remove() }, 'Discard'))));
+    } catch (e) { toast(e.message); }
+    btn.disabled = false; btn.textContent = 'Plan it with AI';
+  };
+  const ownNote = () => {
+    const wish = ta.value.trim(); if (!wish) { ta.focus(); return; }
+    (p.mods ||= []).push({ id: uid(), title: wish.length > 60 ? wish.slice(0, 57) + '…' : wish, ts: Date.now(), parts: [{ sectionId: pick.value, change: wish, steps: [] }] });
+    save(); ta.value = ''; paint(); render();
+  };
+  paint();
+  openSheet('Changes to the pattern',
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Anything you do differently from the designer. It’s shown in orange on the parts and steps it touches; the pattern’s own text stays as it is.'),
+    ta,
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn primary', onclick: e => planIt(e.target) }, 'Plan it with AI'),
+      h('span', { class: 'muted small' }, 'or add it yourself to'), pick,
+      h('button', { class: 'btn small', onclick: ownNote }, 'Add')),
+    out);
 }
 
 const VERDICT = { safe: 'Fine to keep', caution: 'Your call', avoid: 'Better to fix' };
