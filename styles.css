@@ -28,6 +28,14 @@
   --good: #8fd3a6; --good-soft: #1c3226; --warn: #e8be6e; --warn-soft: #3a2f1a; --bad: #f2a29b; --bad-soft: #42201e;
   color-scheme: dark;
 }
+/* Warm yellow, a light theme picked in Settings. */
+:root[data-theme="yellow"] {
+  --bg: #fbf0c4; --surface: #fffbe8; --sunk: #f4e4a8; --line: #e8d690;
+  --ink: #2a2410; --muted: #6b6140;
+  --blue-soft: #e6e6f4;
+  --warn: #8a4a00; --warn-soft: #f7d9a4;
+  color-scheme: light;
+}
 
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--body); -webkit-text-size-adjust: 100%; }

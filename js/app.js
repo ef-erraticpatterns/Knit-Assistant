@@ -798,14 +798,15 @@ function counterForm(list, owner, c) {
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const themeChoice = () => lsGet('ka-theme') || 'auto';
 const isDark = () => (themeChoice() === 'auto' ? darkQuery.matches : themeChoice() === 'dark');
+const THEME_BG = { yellow: '#fbf0c4' };
 function applyTheme() {
   const t = themeChoice();
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark() ? '#11141f' : '#f4f6fc');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark() ? '#11141f' : THEME_BG[t] || '#f4f6fc');
 }
-function setTheme(t) { lsSet('ka-theme', t); applyTheme(); render(); }
+function setTheme(t) { lsSet('ka-theme', t); if (t === 'light' || t === 'yellow') lsSet('ka-light', t); applyTheme(); render(); }
 darkQuery.addEventListener?.('change', applyTheme);
-const themeBtn = () => iconBtn(isDark() ? 'sun' : 'moon', isDark() ? 'Switch to light' : 'Switch to dark', () => setTheme(isDark() ? 'light' : 'dark'));
+const themeBtn = () => iconBtn(isDark() ? 'sun' : 'moon', isDark() ? 'Switch to light' : 'Switch to dark', () => setTheme(isDark() ? lsGet('ka-light') || 'light' : 'dark'));
 
 // Focus mode hides everything but the step and the counter; it stays on until switched off.
 function setFocus(on) { ui.focus = on; lsSet('ka-focus', on ? '1' : '0'); render(); }
@@ -2511,7 +2512,7 @@ function openSettings() {
   };
   file.addEventListener('change', async () => { if (file.files[0]) doImport(await file.files[0].text()); });
 
-  const themeOpts = h('div', { class: 'row-btns' }, [['auto', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
+  const themeOpts = h('div', { class: 'row-btns' }, [['auto', 'Automatic'], ['light', 'Light'], ['yellow', 'Yellow'], ['dark', 'Dark']].map(([v, l]) =>
     h('button', { class: `opt${themeChoice() === v ? ' on' : ''}`, onclick: () => { setTheme(v); openSettings(); } }, l)));
   openSheet('Settings',
     h('div', { class: 'card' }, h('h3', {}, 'Appearance'), themeOpts,
