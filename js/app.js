@@ -740,7 +740,7 @@ function viewKnitting() {
 }
 
 // One big counter. `c` adapts it to a section or a plain project counter.
-function bigCounter({ label, get, set, target, onChange }) {
+function bigCounter({ label, get, set, target, onChange, onFull }) {
   const num = h('div', { class: 'num', 'aria-live': 'polite' });
   const fill = h('i');
   const paint = () => {
@@ -749,7 +749,8 @@ function bigCounter({ label, get, set, target, onChange }) {
   };
   const change = d => {
     const v = Math.max(0, Math.min(target || Infinity, get() + d));
-    if (v === get()) return;
+    // Already at the last row: +1 means "I'm done", so offer to finish instead of doing nothing.
+    if (v === get()) { if (d > 0 && target && v >= target) onFull?.(); return; }
     set(v); save(); paint();
     num.classList.remove('bump'); void num.offsetWidth; num.classList.add('bump');
     navigator.vibrate?.(8);
@@ -1125,7 +1126,12 @@ function guided(p, awake) {
       autoStep(s, p); save(); refresh();
       if (d > 0 && hasTarget && v >= target && !s.isComplete) finishedPart(p, s, target);
     },
+    onFull: () => finishedPart(p, s, target),
   });
+  // Every row counted but the part isn't finished yet (e.g. after a refresh): make the way on obvious.
+  const finishBar = hasTarget && (s.currentProgress || 0) >= target && !s.isComplete
+    ? h('button', { class: 'btn primary finish-part', onclick: () => finishedPart(p, s, target) }, `All ${target} ${unit} done · finish this part →`)
+    : null;
   knitControls = { inc: () => counter.change(1), dec: () => counter.change(-1), next: () => move(1), prev: () => move(-1) };
 
   if (ui.focus) return h('div', { class: 'wrap knit focus-wrap' },
@@ -1135,6 +1141,7 @@ function guided(p, awake) {
     instrBox,
     nextBox,
     s.counters.length ? h('div', { class: 'minis' }, s.counters.map(c => miniCounter(c, s.counters, s))) : null,
+    finishBar,
     counter);
 
   const tool = (label, onclick, on) => h('button', { class: `tool${on ? ' on' : ''}`, onclick }, label);
@@ -1172,11 +1179,12 @@ function guided(p, awake) {
         save(); render();
       } }, s.isComplete ? 'Mark not done' : 'Mark part done')),
     awake,
+    finishBar,
     counter);
 }
 
 // Slim counter that stays at the bottom of the screen, where the thumb is.
-function counterBar({ label, get, set, target, onChange }) {
+function counterBar({ label, get, set, target, onChange, onFull }) {
   const num = h('b', { class: 'cb-num', 'aria-live': 'polite' });
   const fill = h('i');
   const paint = () => {
@@ -1185,7 +1193,8 @@ function counterBar({ label, get, set, target, onChange }) {
   };
   const change = d => {
     const v = Math.max(0, Math.min(target || Infinity, get() + d));
-    if (v === get()) return;
+    // Already at the last row: +1 means "I'm done", so offer to finish instead of doing nothing.
+    if (v === get()) { if (d > 0 && target && v >= target) onFull?.(); return; }
     set(v); save(); paint();
     num.classList.remove('bump'); void num.offsetWidth; num.classList.add('bump');
     navigator.vibrate?.(8);
