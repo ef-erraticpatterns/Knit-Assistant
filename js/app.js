@@ -995,6 +995,20 @@ const ROW_RE = /\b(?:rows?|rnds?|rounds?)\s*(\d+)(?:\s*(?:-|–|to|and)\s*(\d+))
 const WORD_TIMES = { once: 1, twice: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 const rowLabelOf = it => Number((it?.highlight || it?.original || '').match(/^\s*(?:rows?|rnds?|rounds?)\s*(\d+)/i)?.[1]) || null;
 
+// "77 (83) 87 (95) 101 (109) …" → "101 sts" for the knitter's size, or null if it can't tell.
+function stsForSize(p, text) {
+  if (!text) return null;
+  const v = pickForSize(p, String(text).match(SIZE_RUN)?.[0] || String(text));
+  return v ? `${v} sts` : null;
+}
+// The knitter's count big and bold, with every size's numbers (theirs highlighted) small underneath.
+function countFor(p, text) {
+  const mine = stsForSize(p, text);
+  return mine && runNums(String(text)).length > 1
+    ? [h('b', { class: 'my-count' }, mine), h('span', { class: 'all-sizes' }, ' · all sizes: ', sized(p, text))]
+    : h('b', {}, sized(p, text));
+}
+
 function pickForSize(p, text) {
   const nums = runNums(text).map(n => Number(n[0]));
   if (nums.length === 1) return nums[0];
@@ -1134,7 +1148,7 @@ function guided(p, awake) {
     modBoxes(p, s),
     s.plan || plan ? h('p', { class: 'part-plan' }, s.plan ? sized(p, s.plan) : planText(plan, unit)) : null,
     s.description || s.endStitchCount ? h('p', { class: 'part-desc' }, sized(p, s.description || ''),
-      s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', h('b', {}, sized(p, s.endStitchCount)), '.'] : null) : null,
+      s.endStitchCount ? [s.description ? ' ' : '', 'Ends with ', countFor(p, s.endStitchCount), '.'] : null) : null,
     (s.warnings || []).map(w => h('p', { class: 'watch' }, w)),
     instrBox,
     nextBox,
@@ -1202,7 +1216,10 @@ async function finishedPart(p, s, target = partTarget(p, s)) {
   const next = secs.slice(secs.indexOf(s) + 1).find(x => !x.isComplete);
   const ok = await choose(`That’s all ${target} ${unit}`,
     s.endStitchCount
-      ? `You’ve reached the end of “${s.title}”. Count your stitches before moving on: you should have ${s.endStitchCount}.`
+      ? [`You’ve reached the end of “${s.title}”. Count your stitches before moving on. You should have:`,
+        h('span', { class: 'end-count' }, stsForSize(p, s.endStitchCount) || sized(p, s.endStitchCount)),
+        stsForSize(p, s.endStitchCount) && runNums(String(s.endStitchCount)).length > 1
+          ? h('span', { class: 'all-sizes block' }, 'All sizes: ', sized(p, s.endStitchCount)) : null]
       : `You’ve reached the end of “${s.title}”. If the pattern gives a stitch count, check it now.`,
     [{ label: next ? `Done, go to ${next.title}` : 'Done, that was the last part', value: true, cls: 'primary' },
       { label: 'Not yet', value: false }]);
@@ -2020,7 +2037,7 @@ function instrCard(p, s, move) {
             h('p', {}, sized(p, rowN ? rowTextFor(plan, it, rowN) : (it.original || it.highlight || it.plain))),
             now && it.plain && it.plain !== it.original ? h('p', { class: 'step-summary' }, sized(p, it.plain)) : null,
             now ? stitchLine(p, s, it, n) : null,
-            now && it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null);
+            now && it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', countFor(p, it.stitchCount)) : null);
         }),
         h('p', { class: 'g-repeat' }, sized(p, list[g.repeatIdx].original || ''))),
       watchRowFor(p, s, moves),
@@ -2036,7 +2053,7 @@ function instrCard(p, s, move) {
       pat ? h('div', { class: 'step-pattern' }, patternLabelRow(p, s, i), h('p', {}, sized(p, pat))) : null,
       isNow ? stitchLine(p, s, it, n) : null,
       watchRowFor(p, s, moves),
-      it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', h('b', {}, sized(p, it.stitchCount))) : null,
+      it.stitchCount ? h('p', { class: 'count-line' }, 'Stitch count after this row: ', countFor(p, it.stitchCount)) : null,
       movesFor(p, s, moves),
     ];
   }
