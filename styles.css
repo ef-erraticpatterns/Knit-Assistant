@@ -457,3 +457,9 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 .mod-part { border-top: 1px solid var(--line); padding-top: 8px; }
 .mod-part p { margin: 4px 0 0; }
 .seg-part.mod { box-shadow: 0 0 0 2px var(--warn); }
+
+/* The knitter's own stitch count, big; every size's numbers small after it. */
+.my-count { color: var(--ink); }
+.all-sizes { color: var(--muted); font-size: .9em; }
+.end-count { display: block; margin: 12px 0 4px; font: 700 40px/1.1 var(--display); color: var(--ink); }
+.all-sizes.block { display: block; }
