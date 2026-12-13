@@ -8,7 +8,7 @@ export const photosOf = x => (x?.photos?.length ? x.photos : [x?.cover || x?.ima
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 export const STATUSES = [['idea', 'Idea'], ['planning', 'Planning'], ['buying', 'Buying'], ['knitting', 'Knitting'], ['done', 'Done']];
 
-const blank = () => ({ version: 2, projects: [], wishlist: [], stash: [], tutorials: [], chat: [], activeId: null, updatedAt: 0 });
+const blank = () => ({ version: 2, projects: [], wishlist: [], stash: [], tutorials: [], people: [], chat: [], activeId: null, updatedAt: 0 });
 
 // Old (v1) projects had steps with counters and a base64 PDF inline.
 export function migrateProject(p) {
@@ -37,6 +37,7 @@ function normalise(s) {
   st.stash = st.stash || [];
   st.chat = st.chat || [];
   st.tutorials = st.tutorials || [];
+  st.people = st.people || [];
   return st;
 }
 
@@ -51,7 +52,7 @@ export let state = (() => {
 })();
 
 // Each synced item gets a `_t` stamp when its content changes, so sync can pick the newer side.
-export const SYNC_COLS = ['projects', 'wishlist', 'stash', 'tutorials'];
+export const SYNC_COLS = ['projects', 'wishlist', 'stash', 'tutorials', 'people'];
 export const cleanJson = x => JSON.stringify(x, (k, v) => (k.startsWith('_') || k === 'pdfData' ? undefined : v));
 export function hashStr(s) {
   let h = 5381;

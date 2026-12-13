@@ -523,6 +523,7 @@ function viewProject(p) {
       h('span', { class: 'dotc', style: `background:${c.hex}` }), c.name || ''))) : null,
     cta,
     patternCard(p),
+    forCard(p),
     yarnCard(p),
     shoppingCard(p),
     notesCard(p),
@@ -2324,6 +2325,15 @@ function questionsStep(p, text, meta) {
       inp.addEventListener('input', () => { answers[q.id] = inp.value; });
       return field(q.question, inp);
     }),
+    personOf(p) ? h('button', { class: 'btn small', onclick: async e => {
+      const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Reading the size chart…';
+      try {
+        const adv = await AI.recommendSize(text, personOf(p));
+        p.sizeAdvice = { ...adv, forId: p.forId }; save();
+        btn.replaceWith(h('div', { class: 'note v-safe' }, h('span', { class: 'nl' }, `Suggested for ${personOf(p).name}`),
+          h('p', {}, h('b', {}, adv.size), adv.finished ? ` · ${adv.finished}` : '', adv.ease ? ` · ease ${adv.ease}` : ''), adv.why ? h('p', {}, adv.why) : null));
+      } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = `Suggest a size for ${personOf(p).name}`; }
+    } }, `Suggest a size for ${personOf(p).name}`) : null,
     h('button', { class: 'btn primary wide', onclick: () => buildGuide(p, text, answers, sizePick) }, 'Write out my guide'));
 }
 
@@ -2510,6 +2520,96 @@ function viewAsk() {
 }
 
 // ── Settings ────────────────────────────────────────────────────────────────
+// ── People & measurements ───────────────────────────────────────────────────
+const personOf = p => (state.people || []).find(x => x.id === p?.forId) || null;
+AI.setPersonLookup(personOf);
+
+function personForm(person) {
+  const isNew = !person;
+  const x = person ? JSON.parse(JSON.stringify(person)) : { id: uid(), name: '', measures: {}, fit: '', notes: '' };
+  x.measures ||= {};
+  const name = h('input', { value: x.name, placeholder: 'Name' });
+  const inputs = AI.MEASURES.map(([k, l]) => {
+    const inp = h('input', { type: 'number', inputmode: 'decimal', step: '0.5', min: '0', value: x.measures[k] ?? '', placeholder: 'cm' });
+    return [k, field(`${l} (cm)`, inp), inp];
+  });
+  const fit = h('input', { value: x.fit || '', placeholder: 'e.g. relaxed, about 5–10 cm ease; likes long sleeves' });
+  const notes = h('textarea', { class: 'notes', style: 'min-height:60px', placeholder: 'Anything else: broad shoulders, long arms…' });
+  notes.value = x.notes || '';
+  const saveIt = () => {
+    const n = name.value.trim(); if (!n) { name.focus(); return; }
+    x.name = n; x.fit = fit.value.trim(); x.notes = notes.value.trim();
+    x.measures = {};
+    inputs.forEach(([k, , inp]) => { const v = parseFloat(String(inp.value).replace(',', '.')); if (v > 0) x.measures[k] = v; });
+    state.people ||= [];
+    const i = state.people.findIndex(y => y.id === x.id);
+    if (i >= 0) state.people[i] = x; else state.people.push(x);
+    save(); peopleSheet(); render();
+  };
+  openSheet(isNew ? 'Add a person' : x.name,
+    field('Name', name),
+    h('p', { class: 'hint small', style: 'margin:0' }, 'Measure the body, not a garment. Leave out anything you don’t know.'),
+    h('div', { class: 'measure-grid' }, inputs.map(([, f]) => f)),
+    field('How they like things to fit', fit),
+    field('Notes', notes),
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn primary', onclick: saveIt }, 'Save'),
+      h('button', { class: 'btn', onclick: peopleSheet }, 'Cancel'),
+      isNew ? null : dangerBtn('Delete', () => {
+        state.people = state.people.filter(y => y.id !== x.id);
+        state.projects.forEach(p => { if (p.forId === x.id) delete p.forId; });
+        save(); peopleSheet(); render();
+      })));
+}
+
+function peopleSheet() {
+  const people = state.people || [];
+  openSheet('People & measurements',
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Save the measurements of the people you knit for. Pick who a project is for on its page; the app then suggests a size and fits changes to them.'),
+    people.length ? people.map(x => {
+      const n = Object.keys(x.measures || {}).length;
+      return h('button', { class: 'card person-row', onclick: () => personForm(x) },
+        h('b', {}, x.name), h('span', { class: 'muted small' }, n ? `${n} measurement${n === 1 ? '' : 's'}` : 'No measurements yet'));
+    }) : h('p', { class: 'muted' }, 'Nobody saved yet.'),
+    h('button', { class: 'btn primary', onclick: () => personForm(null) }, '+ Add a person'));
+}
+
+function forCard(p) {
+  const people = state.people || [];
+  const person = personOf(p);
+  const sel = h('select', {},
+    h('option', { value: '' }, people.length ? 'Choose…' : 'Nobody saved yet'),
+    people.map(x => h('option', { value: x.id, selected: x.id === p.forId }, x.name)));
+  sel.addEventListener('change', () => { if (sel.value) p.forId = sel.value; else delete p.forId; save(); render(); });
+  const adv = p.sizeAdvice && p.sizeAdvice.forId === p.forId ? p.sizeAdvice : null;
+  const ask = async btn => {
+    const text = p.patternText || '';
+    if (!text) { toast('Add the pattern first, so the size chart can be read.'); return; }
+    btn.disabled = true; btn.textContent = 'Reading the size chart…';
+    try { p.sizeAdvice = { ...(await AI.recommendSize(text, person)), forId: p.forId }; save(); render(); }
+    catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Suggest a size'; }
+  };
+  const chosen = p.guide?.sizeChosen;
+  return h('div', { class: 'card' }, h('h3', {}, 'Made for'),
+    h('div', { class: 'row-btns' }, sel,
+      h('button', { class: 'btn small', onclick: () => peopleSheet() }, people.length ? 'Measurements' : '+ Add a person')),
+    person ? h('p', { class: 'small muted', style: 'margin:0' }, measureSummary(person)) : null,
+    person ? h('button', { class: 'btn small', onclick: e => ask(e.currentTarget) }, adv ? 'Ask again' : 'Suggest a size') : null,
+    adv ? h('div', { class: 'note v-safe' },
+      h('span', { class: 'nl' }, `Suggested for ${person.name}`),
+      h('p', {}, h('b', {}, adv.size), adv.finished ? ` · ${adv.finished}` : '', adv.ease ? ` · ease ${adv.ease}` : ''),
+      adv.why ? h('p', {}, adv.why) : null,
+      adv.adjust?.length ? h('ul', {}, adv.adjust.map(a => h('li', {}, a))) : null,
+      chosen && !String(chosen).toLowerCase().includes(String(adv.size).toLowerCase()) ? h('p', { class: 'small' }, `Your guide is set to ${chosen}.`) : null) : null);
+}
+
+function measureSummary(person) {
+  const m = person.measures || {};
+  const bits = [['bust', 'chest'], ['upperChest', 'upper chest'], ['waist', 'waist'], ['hips', 'hips'], ['shoulders', 'shoulders'], ['shoulderToBust', 'shoulder–bust']]
+    .filter(([k]) => m[k]).map(([k, l]) => `${l} ${m[k]}`);
+  return bits.length ? `${bits.join(' · ')} cm` : 'No measurements yet: tap Measurements to add them.';
+}
+
 function openSettings() {
   const key = AI.getKey();
   const keyInput = h('input', { type: 'password', placeholder: key ? `Saved, ends in ${key.slice(-4)}` : 'sk-or-v1-…', autocomplete: 'off' });
@@ -2543,6 +2643,9 @@ function openSettings() {
   openSheet('Settings',
     h('div', { class: 'card' }, h('h3', {}, 'Appearance'), themeOpts,
       h('p', { class: 'hint small', style: 'margin:0' }, 'Automatic follows your iPad’s light or dark setting.')),
+    h('div', { class: 'card' }, h('h3', {}, 'People & measurements'),
+      h('p', { class: 'hint small', style: 'margin:0' }, (state.people || []).length ? (state.people || []).map(x => x.name).join(', ') : 'Save measurements for the people you knit for.'),
+      h('button', { class: 'btn small', onclick: () => peopleSheet() }, 'Open')),
     syncCard(),
     h('div', { class: 'card' }, h('h3', {}, 'AI'),
       expiryBanner(),
