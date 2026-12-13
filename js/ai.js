@@ -357,6 +357,53 @@ ${text.slice(0, 24000)}`,
   return { instructions: result.instructions, warnings: result.warnings || [], endStitchCount: result.endStitchCount || '', plan: result.plan || '', totalRows: Number(result.totalRows) || 0 };
 }
 
+// ── Who it's for ────────────────────────────────────────────────────────────
+// Body measurements of the person a project is made for, so sizing and changes fit them.
+export const MEASURES = [
+  ['bust', 'Bust / chest (fullest part)'], ['upperChest', 'Upper chest (under the arms)'], ['underBust', 'Under bust'],
+  ['waist', 'Waist'], ['hips', 'Hips'], ['shoulders', 'Shoulder width (tip to tip)'], ['neck', 'Neck'],
+  ['shoulderToBust', 'Shoulder to bust point / nipple'], ['backLength', 'Back length (nape to waist)'],
+  ['underarmToWaist', 'Underarm to waist'], ['armpitToWrist', 'Underarm to wrist'], ['upperArm', 'Upper arm'],
+  ['wrist', 'Wrist'], ['head', 'Head'], ['footLength', 'Foot length'], ['footCirc', 'Foot around the widest part'],
+];
+let personFor = () => null;
+export function setPersonLookup(fn) { personFor = fn; }
+export function personText(person) {
+  if (!person) return '';
+  const m = person.measures || {};
+  const lines = MEASURES.filter(([k]) => m[k]).map(([k, l]) => `- ${l}: ${m[k]} cm`);
+  return `Made for ${person.name}.${lines.length ? `\nTheir body measurements:\n${lines.join('\n')}` : ''}${person.fit ? `\nHow they like things to fit: ${person.fit}` : ''}${person.notes ? `\nNotes: ${person.notes}` : ''}`;
+}
+
+// Pick a size from the pattern's size chart for one person.
+export async function recommendSize(text, person) {
+  const raw = await ask(
+    `Recommend a size of this knitting pattern for one person.
+
+${personText(person)}
+
+Read the pattern's size chart / finished measurements and its intended ease. Compare with the person's body.
+Return ONLY valid JSON:
+{
+  "size": "the size label exactly as the pattern names it",
+  "index": 1,
+  "finished": "the finished measurement of that size, e.g. 101 cm chest",
+  "ease": "the ease this gives them, e.g. +6 cm",
+  "why": "2–3 plain sentences: why this size, and what the next size up or down would mean",
+  "adjust": ["short, concrete length or fit adjustments for their body, e.g. 'Body: knit 3 cm longer before the ribbing'"]
+}
+"index" is the 1-based position of that size in the pattern's list of sizes. If a measurement you need is missing, say so in "why" and give your best choice.
+
+Pattern:
+${String(text || '').slice(0, 14000)}`,
+    'You are an expert knitwear designer who fits patterns to real bodies. Be precise with numbers. Return ONLY valid JSON.',
+    3000
+  );
+  const r = parseJson(raw);
+  if (!r?.size) throw new Error('No size came back. Try again.');
+  return { size: String(r.size), index: Number(r.index) || null, finished: r.finished || '', ease: r.ease || '', why: r.why || '', adjust: (r.adjust || []).filter(Boolean), at: Date.now() };
+}
+
 // Plan a change the knitter wants to make to the pattern, part by part.
 export async function planModification(project, wish) {
   const secs = project.guide?.sections || [];
@@ -370,7 +417,7 @@ export async function planModification(project, wish) {
 
 Pattern: ${project.guide?.patternName || project.name}
 Size they are making: ${project.guide?.sizeChosen || 'unknown'}
-${project.notes ? `Their notes: ${project.notes.slice(0, 1500)}\n` : ''}
+${personFor(project) ? personText(personFor(project)) + '\nUse these measurements to place the change (e.g. how many rows to a body point, at their row gauge).\n' : ''}${project.notes ? `Their notes: ${project.notes.slice(0, 1500)}\n` : ''}
 Parts of the pattern, with their steps:
 ${list.slice(0, 14000)}
 
@@ -426,7 +473,7 @@ What this section does: ${s.description || '(no description)'}
 Instructions for this section:
 ${instrText}
 Progress: ${target}
-
+${personFor(project) ? '\n' + personText(personFor(project)) + '\n' : ''}
 The knitter says:
 "${userText}"
 
@@ -454,6 +501,7 @@ export function chatSystemPrompt(p, section) {
   if (p.sizes) prompt += `\nSize / fit: ${p.sizes}`;
   if (p.pick?.yarn) prompt += `\nYarn they're using: ${p.pick.yarn}${p.pick.needles ? `, needles ${p.pick.needles}` : ''}.`;
   if (p.pattern?.yarn) prompt += `\nThe pattern calls for: ${p.pattern.yarn}${p.pattern.gauge ? `, gauge ${p.pattern.gauge}` : ''}.`;
+  if (personFor(p)) prompt += `\n${personText(personFor(p))}`;
   if (p.notes) prompt += `\nTheir notes:\n${p.notes.slice(0, 1500)}`;
   if (p.patternText) prompt += `\n\nPattern text (may be truncated):\n${p.patternText.slice(0, 3000)}`;
   if (section) {
