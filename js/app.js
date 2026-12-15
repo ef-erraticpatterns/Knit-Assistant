@@ -1835,8 +1835,20 @@ function rowMath(text, before) {
 }
 
 // Stitches at the start of the part: the previous part's end count, or this part's cast-on.
+// The part opens with a fresh cast-on or pick-up (a new piece), rather than carrying on from the last part.
+function startsNew(p, s) {
+  const first = (s.instructions || [])[0];
+  if (!first || rowLabelOf(first)) return null;
+  const t = first.original || '';
+  if (!/cast on|\bco\b|pick(?:ing)? up/i.test(t) || /until|\brem\b|m1|\bk2tog|\bssk/i.test(t)) return null;
+  const run = [...(t.match(SIZE_RUN) || [])].find(r => isSizeRun(r)) || t.match(/(?:cast on|pick up(?: and knit)?)\s+(\d+)/i)?.[1];
+  return run ? pickForSize(p, String(run)) : null;
+}
+
 function stitchStart(p, s, depth = 0) {
   const secs = p.guide.sections, prev = secs[secs.indexOf(s) - 1];
+  const fresh = startsNew(p, s);
+  if (fresh) return fresh;
   if (prev?.endStitchCount) { const v = pickForSize(p, String(prev.endStitchCount).match(SIZE_RUN)?.[0] || prev.endStitchCount); if (v) return v; }
   // Otherwise carry the count on from the end of the previous part, if it can be worked out.
   if (prev && depth < 30) {
@@ -1943,6 +1955,133 @@ function markerView(p, s, plan, g, n, pos) {
 // ── Row by row ──────────────────────────────────────────────────────────────
 // Every row of a shaping part with what to do in the knitter's numbers and the stitch count
 // after it. Parts where nothing changes (plain stockinette) don't get one.
+// ── Shape of the knitting ───────────────────────────────────────────────────
+// Drawn only from the row instructions and stitch counts, never guessed: if any row can't be
+// worked out exactly, nothing is drawn.
+function gaugeOf(p) {
+  const t = `${p.pattern?.gauge || ''} ${p.patternText || ''}`;
+  const m = t.match(/(\d+(?:[.,]\d+)?)\s*(?:sts?|stitches)\s*(?:x|×|and|&|,|by)\s*(\d+(?:[.,]\d+)?)\s*(?:rows|rnds|rounds)[^.]{0,40}?10\s*(?:x\s*10\s*)?cm/i)
+    || t.match(/10\s*(?:x\s*10\s*)?cm[^.]{0,30}?(\d+(?:[.,]\d+)?)\s*(?:sts?|stitches)\s*(?:x|×|and|&|,|by)\s*(\d+(?:[.,]\d+)?)\s*(?:rows|rnds|rounds)/i);
+  if (!m) return null;
+  const sts = parseFloat(m[1].replace(',', '.')), rows = parseFloat(m[2].replace(',', '.'));
+  return sts > 0 && rows > 0 ? { sts, rows } : null;
+}
+
+function partShape(p, s) {
+  const list = s.instructions || [];
+  const plan = repeatPlan(p, s);
+  const total = partTarget(p, s) || Math.max(0, ...list.map(rowLabelOf).filter(Boolean));
+  let st = stitchStart(p, s);
+  if (!total || total > 400 || !Number.isFinite(st)) return null;
+  const round = /round|rnd/i.test(s.progress?.label || '');
+  const start = st;
+  let L = 0, R = st;
+  const rows = [];
+  for (let r = 1; r <= total; r++) {
+    if (s.stitchFix?.row === r) { const d = s.stitchFix.count - st; R += d; st = s.stitchFix.count; }
+    const label = rowPosition(plan, r).label;
+    const idx = plan?.idxs?.find(x => plan.labels[x] === label) ?? list.findIndex(it => rowLabelOf(it) === label);
+    const it = list[idx];
+    if (!it) return null;
+    const m = rowMath(rowTextFor(plan, it, r), st);
+    if (!m) return null;
+    // Where along the row each increase or decrease sits decides which edge moves.
+    const side = round ? null : sideOf(it);
+    let pos = 0, first = 0, last = 0;
+    m.toks.forEach(x => {
+      const d = (x.produce || 0) - (x.consume || 0);
+      const f = st ? (pos + (x.consume || 0) / 2) / st : 0.5;
+      pos += x.consume || 0;
+      if (!d) return;
+      if (!side || (f > 0.34 && f < 0.66)) { first += d / 2; last += d / 2; } else if (f <= 0.34) first += d; else last += d;
+    });
+    // Seen from the right side: a RS row starts at the right edge, a WS row at the left.
+    if (side === 'WS') { L -= first; R += last; } else { R += first; L -= last; }
+    st = m.after;
+    rows.push({ L, R, n: st });
+  }
+  return { start, rows, end: st, total };
+}
+
+// The piece this part belongs to: earlier parts that flow straight into it, then this one.
+function pieceShape(p, s) {
+  const secs = p.guide.sections;
+  const parts = [];
+  let cur = s;
+  for (let k = 0; cur && k < 8; k++) {
+    const sh = partShape(p, cur);
+    if (!sh) { if (cur === s) return null; break; }
+    parts.unshift({ s: cur, sh });
+    if (startsNew(p, cur)) break;
+    const prev = secs[secs.indexOf(cur) - 1];
+    const prevSh = prev && partShape(p, prev);
+    if (!prevSh || prevSh.end !== sh.start) break;
+    cur = prev;
+  }
+  let off = 0;
+  parts.forEach((x, i) => {
+    if (i) { const pr = parts[i - 1].sh.rows; off = pr[pr.length - 1].L; }
+    x.off = off;
+  });
+  return parts;
+}
+
+function shapeView(p, s) {
+  const parts = pieceShape(p, s);
+  if (!parts) return null;
+  const g = gaugeOf(p);
+  const stW = 10 / (g?.sts || 20), rowH = 10 / (g?.rows || 28);
+  const flip = !!p.shapeFlip; // false: as it hangs from your needle (first row at the bottom)
+  const allRows = parts.reduce((a, x) => a + x.sh.total, 0);
+  const xs = parts.flatMap(x => [x.off, x.off + x.sh.start, ...x.sh.rows.flatMap(r => [x.off + r.L, x.off + r.R])]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const W = (maxX - minX) * stW, H = allRows * rowH;
+  const pad = Math.max(W, H) * 0.08, fs = Math.max(W, H) / 26;
+  const X = v => (v - minX) * stW;
+  const Y = r => (flip ? r * rowH : H - r * rowH);
+  const n = Math.min(s.currentProgress || 0, parts[parts.length - 1].sh.total);
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (text != null) e.textContent = text; return e; };
+  const svg = el('svg', { viewBox: `${-pad * 2.2} ${-pad} ${W + pad * 4.4} ${H + pad * 2}`, class: 'shape-svg', role: 'img' });
+  let r0 = 0;
+  const outline = (x, upto) => {
+    const pts = [[x.off, r0], ...x.sh.rows.slice(0, upto).map((r, i) => [x.off + r.L, r0 + i + 1])];
+    const right = [[x.off + x.sh.start, r0], ...x.sh.rows.slice(0, upto).map((r, i) => [x.off + r.R, r0 + i + 1])];
+    return [...pts, ...right.reverse()].map(([a, b]) => `${X(a).toFixed(2)},${Y(b).toFixed(2)}`).join(' ');
+  };
+  parts.forEach(x => {
+    const now = x.s === s;
+    svg.append(el('polygon', { points: outline(x, x.sh.total), class: now ? 'sh-now' : 'sh-before' }));
+    if (now && n) svg.append(el('polygon', { points: outline(x, n), class: 'sh-done' }));
+    if (now) {
+      const rr = Math.min(n, x.sh.total - 1), row = x.sh.rows[rr] || x.sh.rows[0];
+      const prevRow = rr ? x.sh.rows[rr - 1] : { L: 0, R: x.sh.start };
+      const y = Y(r0 + rr + 0.5);
+      svg.append(el('line', { x1: X(x.off + Math.min(row.L, prevRow.L)) - pad * 0.3, x2: X(x.off + Math.max(row.R, prevRow.R)) + pad * 0.3, y1: y, y2: y, class: 'sh-row' }));
+      // Stitch counts at the start and end of this part, in the margin.
+      const yS = Y(r0), yE = Y(r0 + x.sh.total);
+      svg.append(el('text', { x: X(x.off + x.sh.start) + pad * 0.4, y: yS + (flip ? -fs * 0.3 : fs * 1.1), 'font-size': fs, class: 'sh-lab' }, `${x.sh.start} sts`));
+      svg.append(el('text', { x: X(x.off + x.sh.rows[x.sh.rows.length - 1].R) + pad * 0.4, y: yE + (flip ? fs * 1.1 : -fs * 0.3), 'font-size': fs, class: 'sh-lab' }, `${x.sh.end} sts`));
+    }
+    r0 += x.sh.total;
+  });
+  const me = parts[parts.length - 1];
+  const widest = Math.max(me.sh.start, ...me.sh.rows.map(r => r.R - r.L));
+  const endWant = s.endStitchCount ? stsForSize(p, s.endStitchCount) : null;
+  const gap = endWant && parseInt(endWant, 10) !== me.sh.end;
+  const box = h('details', { class: 'count-table shape-view', open: !!ui.shapeOpen },
+    h('summary', {}, 'Shape of this piece'),
+    h('div', { class: 'shape-wrap' }, svg),
+    h('p', { class: 'small muted', style: 'margin:4px 0 0' },
+      `${flip ? 'As it’s worn: first row at the top.' : 'As it hangs from your needle: first row at the bottom, right side facing you.'} `,
+      'Blue: this part, shaded up to your row. Grey: the parts before it. ',
+      g ? `About ${(widest * stW).toFixed(0)} cm wide and ${(me.sh.total * rowH).toFixed(1)} cm long at ${g.sts} sts × ${g.rows} rows per 10 cm.` : 'Proportions are approximate: no gauge found in the pattern.'),
+    gap ? h('p', { class: 'small', style: 'margin:4px 0 0' }, `The pattern says this part ends with ${endWant}; the drawing stops at ${me.sh.end} sts after the counted rows. The steps after them (such as a cast-on) aren’t drawn.`) : null,
+    h('button', { class: 'link-btn', onclick: () => { p.shapeFlip = !p.shapeFlip; save(); render(); } }, flip ? 'Show as it hangs from the needle' : 'Show as it’s worn (turn upside down)'));
+  box.addEventListener('toggle', () => { ui.shapeOpen = box.open; });
+  return box;
+}
+
 function rowTable(p, s) {
   const list = s.instructions || [];
   const plan = repeatPlan(p, s);
@@ -2073,6 +2212,7 @@ function instrCard(p, s, move) {
     stepMods(p, s, g.idxs),
     ...body,
     rowTable(p, s),
+    shapeView(p, s),
     groups.length > 1 ? h('div', { class: 'stepnav' },
       h('button', { class: 'nav-btn', disabled: gi === 0, onclick: () => move(-1) }, '← Previous'),
       h('button', { class: 'nav-btn primary', disabled: gi === groups.length - 1, onclick: () => move(1) }, 'Next step →')) : null);
