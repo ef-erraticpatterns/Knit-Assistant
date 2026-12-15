@@ -466,3 +466,12 @@ body.focus #view { padding-top: calc(env(safe-area-inset-top) + 12px); padding-b
 
 .measure-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 14px; }
 .person-row { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; cursor: pointer; }
+
+/* Drawing of the piece being knitted */
+.shape-wrap { display: flex; justify-content: center; padding: 8px 0; }
+.shape-svg { width: 100%; max-width: 520px; max-height: 360px; overflow: visible; }
+.shape-svg .sh-before { fill: var(--sunk); stroke: var(--muted); stroke-width: .12; }
+.shape-svg .sh-now { fill: var(--surface); stroke: var(--blue); stroke-width: .2; }
+.shape-svg .sh-done { fill: var(--blue-soft); stroke: none; }
+.shape-svg .sh-row { stroke: var(--blue); stroke-width: .35; stroke-linecap: round; }
+.shape-svg .sh-lab { fill: var(--muted); font-family: var(--body); }
