@@ -360,10 +360,10 @@ ${text.slice(0, 24000)}`,
 // ── Who it's for ────────────────────────────────────────────────────────────
 // Body measurements of the person a project is made for, so sizing and changes fit them.
 export const MEASURES = [
-  ['bust', 'Bust / chest (fullest part)'], ['upperChest', 'Upper chest (under the arms)'], ['underBust', 'Under bust'],
+  ['bust', 'Bust / chest (fullest part, at nipple level)'], ['upperChest', 'Upper chest / high bust (under the arms)'], ['underBust', 'Under bust'],
   ['waist', 'Waist'], ['hips', 'Hips'], ['shoulders', 'Shoulder width (tip to tip)'], ['neck', 'Neck'],
   ['shoulderToBust', 'Shoulder to bust point / nipple'], ['backLength', 'Back length (nape to waist)'],
-  ['underarmToWaist', 'Underarm to waist'], ['armpitToWrist', 'Underarm to wrist'], ['upperArm', 'Upper arm'],
+  ['underarmToWaist', 'Underarm to waist'], ['armpitToHip', 'Underarm to hip'], ['armLength', 'Arm length (shoulder to wrist)'], ['armpitToWrist', 'Sleeve (underarm to wrist)'], ['upperArm', 'Upper arm'],
   ['wrist', 'Wrist'], ['head', 'Head'], ['footLength', 'Foot length'], ['footCirc', 'Foot around the widest part'],
 ];
 let personFor = () => null;
