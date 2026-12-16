@@ -2702,6 +2702,50 @@ function personForm(person) {
       })));
 }
 
+// Measurements pasted as text, e.g. sent in a chat: { "people": [ { "name", "measures": {...} } ], "for": { "Project": "Name" } }.
+function importPeople() {
+  const ta = h('textarea', { class: 'notes', style: 'min-height:160px;font-family:ui-monospace,monospace;font-size:13px', placeholder: '{ "people": [ … ] }' });
+  const msg = h('p', { class: 'small', style: 'margin:0' });
+  const keys = new Set(AI.MEASURES.map(([k]) => k));
+  const run = () => {
+    let data;
+    try { data = JSON.parse(ta.value.trim().replace(/^```\w*|```$/g, '')); } catch { msg.textContent = 'That isn’t the measurements block. Copy the whole block, from { to }.'; return; }
+    const list = Array.isArray(data) ? data : data?.people;
+    if (!Array.isArray(list) || !list.length) { msg.textContent = 'No people found in that text.'; return; }
+    state.people ||= [];
+    const done = [];
+    for (const x of list) {
+      const name = String(x?.name || '').trim(); if (!name) continue;
+      const names = [name, ...(x.aliases || [])].map(n => String(n).toLowerCase());
+      let person = state.people.find(y => names.includes(String(y.name).toLowerCase()));
+      if (!person) { person = { id: uid(), name, measures: {}, fit: '', notes: '' }; state.people.push(person); }
+      person.measures ||= {};
+      let n = 0;
+      for (const [k, v] of Object.entries(x.measures || {})) {
+        const num = parseFloat(String(v).replace(',', '.'));
+        if (keys.has(k) && num > 0) { person.measures[k] = num; n++; }
+      }
+      if (x.fit) person.fit = String(x.fit);
+      if (x.notes) person.notes = String(x.notes);
+      done.push(`${person.name} (${n})`);
+    }
+    // Who each project is for, matched by project name.
+    const linked = [];
+    for (const [proj, who] of Object.entries(data.for || {})) {
+      const p = state.projects.find(y => String(y.name).toLowerCase().includes(String(proj).toLowerCase()));
+      const person = state.people.find(y => String(y.name).toLowerCase() === String(who).toLowerCase());
+      if (p && person) { p.forId = person.id; linked.push(`${p.name} → ${person.name}`); }
+    }
+    save(); render();
+    peopleSheet();
+    toast(`Saved measurements: ${done.join(', ')}${linked.length ? `. ${linked.join(', ')}` : ''}`);
+  };
+  openSheet('Paste measurements',
+    h('p', { class: 'hint muted', style: 'margin:0' }, 'Paste a measurements block (for example one Claude sent you). People with the same name are updated, not added twice.'),
+    ta, msg,
+    h('div', { class: 'row-btns' }, h('button', { class: 'btn primary', onclick: run }, 'Save'), h('button', { class: 'btn', onclick: peopleSheet }, 'Cancel')));
+}
+
 function peopleSheet() {
   const people = state.people || [];
   openSheet('People & measurements',
@@ -2711,7 +2755,9 @@ function peopleSheet() {
       return h('button', { class: 'card person-row', onclick: () => personForm(x) },
         h('b', {}, x.name), h('span', { class: 'muted small' }, n ? `${n} measurement${n === 1 ? '' : 's'}` : 'No measurements yet'));
     }) : h('p', { class: 'muted' }, 'Nobody saved yet.'),
-    h('button', { class: 'btn primary', onclick: () => personForm(null) }, '+ Add a person'));
+    h('div', { class: 'row-btns' },
+      h('button', { class: 'btn primary', onclick: () => personForm(null) }, '+ Add a person'),
+      h('button', { class: 'btn', onclick: importPeople }, 'Paste measurements')));
 }
 
 function forCard(p) {
