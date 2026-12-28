@@ -842,7 +842,25 @@ function countersOnly(p, awake) {
 // "33 (35, 37, 39)". We find those runs and pick out the knitter's size by position.
 const SIZE_RUN = /\d+(?:\.\d+)?(?:[\s(\[\]),/]+\d+(?:\.\d+)?)+[)\]]?/g;
 const runNums = r => [...r.matchAll(/\d+(?:\.\d+)?/g)];
-const isSizeRun = r => /[(\[]/.test(r) && runNums(r).length >= 3;
+// A size run uses brackets ("33 (35) 37") or slashes between every number ("46/52/58/64").
+const isSizeRun = r => {
+  const nums = runNums(r);
+  if (nums.length < 3) return false;
+  if (/[(\[]/.test(r)) return true;
+  return nums.slice(1).every((n, i) => /^\s*\/\s*$/.test(r.slice(nums[i].index + nums[i][0].length, n.index)));
+};
+// Letter sizes ("S / M / L / XL") as the pattern lists them, so a chosen "M" finds its position.
+const SIZE_WORD = /\b(XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL|5XL)\b/;
+function letterSizeIndex(p, chosen) {
+  const want = String(chosen || '').toUpperCase().match(SIZE_WORD)?.[1];
+  if (!want) return null;
+  const text = `${p?.patternText || ''}`;
+  const list = text.match(/\b(?:XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL|5XL)(?:\s*(?:\/|\(|\)|,)\s*(?:XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL|5XL)\)?){2,}/);
+  if (!list) return null;
+  const labels = list[0].toUpperCase().match(/XXS|XS|5XL|4XL|3XL|2XL|XXL|XL|S|M|L/g) || [];
+  const i = labels.indexOf(want);
+  return i >= 0 ? i : null;
+}
 const sizeCache = new Map();
 
 // How many sizes the pattern has: the most common length of those runs.
@@ -862,7 +880,9 @@ function sizeIndexOf(p) {
   if (Number.isInteger(g?.sizeIndex)) return g.sizeIndex;
   const n = parseInt(String(g?.sizeChosen || '').match(/\d+/)?.[0], 10);
   const count = sizeCountOf(p);
-  return n >= 1 && n <= count ? n - 1 : null;
+  if (n >= 1 && n <= count) return n - 1;
+  const li = letterSizeIndex(p, g?.sizeChosen);
+  return li != null && li < count ? li : null;
 }
 
 // Text with the knitter's number highlighted in every size run, the others faded.
